@@ -91,8 +91,6 @@ export function BootScreen({ variant = "boot" }: { variant?: "boot" | "scene" })
           from { opacity: 0; transform: translateY(7px); }
           to { opacity: 1; transform: translateY(0); }
         }
-        .bs-moon { animation: bs-moon 7s linear infinite; }
-        @keyframes bs-moon { to { transform: rotate(360deg); } }
         .bs-glow { animation: bs-glow 4.5s ease-in-out infinite; }
         @keyframes bs-glow { 0%, 100% { opacity: .4; } 50% { opacity: .95; } }
         .bs-twinkle { animation: bs-twinkle 3s ease-in-out infinite; }
@@ -116,7 +114,7 @@ export function BootScreen({ variant = "boot" }: { variant?: "boot" | "scene" })
           .bs-load-pos { top: calc(50% + 7.5rem); }
         }
         @media (prefers-reduced-motion: reduce) {
-          .bs-kenburns, .bs-progress, .bs-shimmer, .bs-fade, .bs-moon,
+          .bs-kenburns, .bs-progress, .bs-shimmer, .bs-fade,
           .bs-glow, .bs-twinkle, .bs-fog-a, .bs-fog-b, .bs-rise, .bs-blink {
             animation-duration: .01ms !important;
             animation-iteration-count: 1 !important;
@@ -184,15 +182,6 @@ export function BootScreen({ variant = "boot" }: { variant?: "boot" | "scene" })
       {/* ===== center: transparent title lockup, exactly centered on the page ===== */}
       <div className="absolute inset-0 z-10 flex items-center justify-center px-4">
         <div className="flex flex-col items-center text-center">
-          {/* spinning crescent — doubles as the activity spinner */}
-          <svg
-            aria-hidden
-            viewBox="0 0 24 24"
-            className="bs-moon mb-6 h-11 w-11 fill-amber-300/90 drop-shadow-[0_0_18px_rgba(251,146,60,0.65)]"
-          >
-            <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
-          </svg>
-
           {/* transparent title — no band, pure glowing type over the backdrop */}
           <h1 className="select-none text-5xl font-black italic leading-none tracking-tight text-white [text-shadow:0_4px_28px_rgba(2,6,23,0.9)] sm:text-6xl">
             7<span className="text-orange-500 drop-shadow-[0_0_26px_rgba(249,115,22,0.55)]">NIGHTS</span>
