@@ -4,6 +4,9 @@
  * BootScreen — the professional 7Nights loading screen shown while the game
  * chunks download (the old "black screen with a bouncing chip").
  *
+ * Cardless layout: the 7NIGHTS title sits at the exact center of the page and
+ * the loading animation is centered directly below it — no glass panel.
+ *
  * Pure CSS animation + one hero JPEG-style PNG, zero heavy deps, so it paints
  * instantly before the big three.js bundle arrives:
  *   • photoreal blood-moon backdrop with a slow Ken Burns drift
@@ -178,46 +181,49 @@ export function BootScreen({ variant = "boot" }: { variant?: "boot" | "scene" })
         ))}
       </div>
 
-      {/* ===== center: glass card with logo + progress ===== */}
-      <div className="relative z-10 flex h-full items-center justify-center px-4">
-        <div className="w-full max-w-md rounded-2xl border border-white/12 bg-slate-950/45 px-6 py-9 shadow-[0_18px_60px_rgba(0,0,0,0.55)] backdrop-blur-md sm:px-10">
+      {/* ===== center: title at page center, loading animation centered below — no card ===== */}
+      <div className="relative z-10 flex h-full flex-col items-center justify-center px-4 pt-[min(8rem,16vh)]">
+        {/* title lockup — free-floating, exactly centered on the page */}
+        <div className="flex flex-col items-center text-center">
           {/* spinning crescent — doubles as the activity spinner */}
           <svg
             aria-hidden
             viewBox="0 0 24 24"
-            className="bs-moon mx-auto mb-5 h-9 w-9 fill-orange-300/90 drop-shadow-[0_0_14px_rgba(251,146,60,0.55)]"
+            className="bs-moon mb-6 h-11 w-11 fill-amber-300/90 drop-shadow-[0_0_18px_rgba(251,146,60,0.65)]"
           >
             <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
           </svg>
 
           {/* angled logo band with light-sweep sheen — matches the lobby header */}
-          <div className="relative mx-auto w-fit select-none overflow-hidden rounded-[4px] border border-white/15 bg-slate-950/90 px-5 py-2.5 shadow-xl -skew-x-[10deg]">
+          <div className="relative w-fit select-none overflow-hidden rounded-[4px] border border-white/15 bg-slate-950/90 px-6 py-3 shadow-[0_10px_40px_rgba(0,0,0,0.6)] -skew-x-[10deg]">
             <span
               aria-hidden
               className="bs-sheen pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/25 to-transparent"
             />
-            <span className="block skew-x-[10deg] text-4xl font-black italic leading-none tracking-tight text-white sm:text-5xl">
-              7<span className="text-orange-500 drop-shadow-[0_0_16px_rgba(249,115,22,0.6)]">NIGHTS</span>
+            <span className="block skew-x-[10deg] text-5xl font-black italic leading-none tracking-tight text-white sm:text-6xl">
+              7<span className="text-orange-500 drop-shadow-[0_0_18px_rgba(249,115,22,0.6)]">NIGHTS</span>
             </span>
           </div>
 
-          <p className="mt-3 text-center text-[10px] font-black uppercase tracking-[0.4em] text-orange-200/75 sm:text-[11px]">
+          <p className="mt-4 text-[11px] font-black uppercase tracking-[0.42em] text-orange-200/75 sm:text-xs">
             Survive the Seven Nights
           </p>
+        </div>
+
+        {/* loading animation — centered directly below the title */}
+        <div className="mt-10 w-full max-w-md sm:mt-14">
+          <div className="flex items-center justify-between text-[9px] font-black uppercase tracking-[0.28em] [text-shadow:0_1px_8px_rgba(2,6,23,0.9)] sm:text-[10px]">
+            <span className="text-orange-300/85">Loading the night</span>
+            <span className="text-white/45">Please wait</span>
+          </div>
 
           {/* ember progress bar — indeterminate stepped fill with shimmer */}
-          <div className="mt-8 w-full">
-            <div className="flex items-center justify-between text-[9px] font-black uppercase tracking-[0.28em]">
-              <span className="text-orange-300/80">Loading the night</span>
-              <span className="text-white/40">Please wait</span>
-            </div>
-            <div className="mt-2 h-2.5 w-full overflow-hidden rounded-full bg-slate-950/85 ring-1 ring-white/15">
-              <div className="bs-progress relative h-full overflow-hidden rounded-full bg-gradient-to-r from-orange-700 via-orange-500 to-amber-400">
-                <span
-                  aria-hidden
-                  className="bs-shimmer absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/50 to-transparent"
-                />
-              </div>
+          <div className="mt-2.5 h-2.5 w-full overflow-hidden rounded-full bg-slate-950/85 ring-1 ring-white/15">
+            <div className="bs-progress relative h-full overflow-hidden rounded-full bg-gradient-to-r from-orange-700 via-orange-500 to-amber-400">
+              <span
+                aria-hidden
+                className="bs-shimmer absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/50 to-transparent"
+              />
             </div>
           </div>
 
@@ -225,7 +231,7 @@ export function BootScreen({ variant = "boot" }: { variant?: "boot" | "scene" })
           <p
             key={msg}
             aria-live="polite"
-            className="bs-fade mt-4 h-5 text-center text-xs font-semibold text-amber-100/85"
+            className="bs-fade mt-5 h-5 text-center text-xs font-semibold text-amber-100/90 [text-shadow:0_1px_10px_rgba(2,6,23,0.95)] sm:text-sm"
           >
             {MESSAGES[msg]}
             <span aria-hidden className="ml-1 inline-flex">
@@ -235,12 +241,6 @@ export function BootScreen({ variant = "boot" }: { variant?: "boot" | "scene" })
             </span>
           </p>
         </div>
-      </div>
-
-      {/* footer strip */}
-      <div className="absolute inset-x-0 bottom-0 z-10 flex items-center justify-between gap-2 px-4 pb-[max(1rem,env(safe-area-inset-bottom))] text-[10px] font-bold uppercase tracking-wider text-white/35 sm:px-6">
-        <span>7Nights — Survive the Seven Nights</span>
-        <span>Build Night-07</span>
       </div>
     </div>
   );
