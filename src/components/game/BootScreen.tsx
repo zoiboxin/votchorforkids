@@ -4,8 +4,8 @@
  * BootScreen — the professional 7Nights loading screen shown while the game
  * chunks download (the old "black screen with a bouncing chip").
  *
- * Cardless layout: the 7NIGHTS title sits at the exact center of the page and
- * the loading animation is centered directly below it — no glass panel.
+ * Cardless layout: the transparent 7NIGHTS title floats at the exact center of
+ * the page (no logo band) and the loading animation is anchored well below it.
  *
  * Pure CSS animation + one hero JPEG-style PNG, zero heavy deps, so it paints
  * instantly before the big three.js bundle arrives:
@@ -72,11 +72,6 @@ export function BootScreen({ variant = "boot" }: { variant?: "boot" | "scene" })
           0% { transform: scale(1) translateY(0); }
           100% { transform: scale(1.1) translateY(-1.5%); }
         }
-        .bs-sheen { animation: bs-sheen 2.8s ease-in-out infinite; }
-        @keyframes bs-sheen {
-          0% { transform: translateX(-170%); }
-          55%, 100% { transform: translateX(240%); }
-        }
         .bs-progress { animation: bs-progress 7s cubic-bezier(.45,.05,.35,1) infinite; }
         @keyframes bs-progress {
           0% { width: 3%; }
@@ -115,8 +110,13 @@ export function BootScreen({ variant = "boot" }: { variant?: "boot" | "scene" })
         }
         .bs-blink { animation: bs-blink 1.4s ease-in-out infinite; }
         @keyframes bs-blink { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
+        /* loading block anchored well below the page center */
+        .bs-load-pos { top: calc(50% + clamp(9rem, 26vh, 13rem)); }
+        @media (max-height: 540px) {
+          .bs-load-pos { top: calc(50% + 7.5rem); }
+        }
         @media (prefers-reduced-motion: reduce) {
-          .bs-kenburns, .bs-sheen, .bs-progress, .bs-shimmer, .bs-fade, .bs-moon,
+          .bs-kenburns, .bs-progress, .bs-shimmer, .bs-fade, .bs-moon,
           .bs-glow, .bs-twinkle, .bs-fog-a, .bs-fog-b, .bs-rise, .bs-blink {
             animation-duration: .01ms !important;
             animation-iteration-count: 1 !important;
@@ -181,9 +181,8 @@ export function BootScreen({ variant = "boot" }: { variant?: "boot" | "scene" })
         ))}
       </div>
 
-      {/* ===== center: title at page center, loading animation centered below — no card ===== */}
-      <div className="relative z-10 flex h-full flex-col items-center justify-center px-4 pt-[min(8rem,16vh)]">
-        {/* title lockup — free-floating, exactly centered on the page */}
+      {/* ===== center: transparent title lockup, exactly centered on the page ===== */}
+      <div className="absolute inset-0 z-10 flex items-center justify-center px-4">
         <div className="flex flex-col items-center text-center">
           {/* spinning crescent — doubles as the activity spinner */}
           <svg
@@ -194,24 +193,20 @@ export function BootScreen({ variant = "boot" }: { variant?: "boot" | "scene" })
             <path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z" />
           </svg>
 
-          {/* angled logo band with light-sweep sheen — matches the lobby header */}
-          <div className="relative w-fit select-none overflow-hidden rounded-[4px] border border-white/15 bg-slate-950/90 px-6 py-3 shadow-[0_10px_40px_rgba(0,0,0,0.6)] -skew-x-[10deg]">
-            <span
-              aria-hidden
-              className="bs-sheen pointer-events-none absolute inset-y-0 left-0 w-1/2 bg-gradient-to-r from-transparent via-white/25 to-transparent"
-            />
-            <span className="block skew-x-[10deg] text-5xl font-black italic leading-none tracking-tight text-white sm:text-6xl">
-              7<span className="text-orange-500 drop-shadow-[0_0_18px_rgba(249,115,22,0.6)]">NIGHTS</span>
-            </span>
-          </div>
+          {/* transparent title — no band, pure glowing type over the backdrop */}
+          <h1 className="select-none text-5xl font-black italic leading-none tracking-tight text-white [text-shadow:0_4px_28px_rgba(2,6,23,0.9)] sm:text-6xl">
+            7<span className="text-orange-500 drop-shadow-[0_0_26px_rgba(249,115,22,0.55)]">NIGHTS</span>
+          </h1>
 
-          <p className="mt-4 text-[11px] font-black uppercase tracking-[0.42em] text-orange-200/75 sm:text-xs">
+          <p className="mt-4 text-[11px] font-black uppercase tracking-[0.42em] text-orange-200/80 [text-shadow:0_1px_10px_rgba(2,6,23,0.95)] sm:text-xs">
             Survive the Seven Nights
           </p>
         </div>
+      </div>
 
-        {/* loading animation — centered directly below the title */}
-        <div className="mt-10 w-full max-w-md sm:mt-14">
+      {/* ===== loading animation — centered well below the title ===== */}
+      <div className="bs-load-pos absolute inset-x-0 z-10 flex justify-center px-4">
+        <div className="w-full max-w-md">
           <div className="flex items-center justify-between text-[9px] font-black uppercase tracking-[0.28em] [text-shadow:0_1px_8px_rgba(2,6,23,0.9)] sm:text-[10px]">
             <span className="text-orange-300/85">Loading the night</span>
             <span className="text-white/45">Please wait</span>
