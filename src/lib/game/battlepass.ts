@@ -183,3 +183,32 @@ export function bpMarkClaimed(season: number, key: string): string[] {
   bpStore({ season, claimed });
   return claimed;
 }
+
+/** bulk-claim — mark MANY keys in ONE localStorage write (the Claim All sweep) */
+export function bpMarkManyClaimed(season: number, keys: readonly string[]): string[] {
+  if (keys.length === 0) return bpClaims(season);
+  const s = bpLoad();
+  const base = s.season === season ? s.claimed : [];
+  const claimed = Array.from(new Set([...base, ...keys]));
+  bpStore({ season, claimed });
+  return claimed;
+}
+
+/* ---------------- tier-progress semantics ---------------- */
+
+/**
+ * The tier the player is WORKING TOWARD (1-based) + progress into it.
+ *
+ * At 500 career XP → tiers 1–2 are COMPLETE (claimable) and the player is
+ * halfway into tier 3, so this returns { tier: 3, into: 100, pct: 0.5 }.
+ * The pass UI must display THIS tier against the progress bar — showing the
+ * last completed tier instead made a fully-earned tier look "half done"
+ * while its claim button was live (the "tier is half but I can claim" bug).
+ */
+export function tierProgress(careerXp: number): { tier: number; into: number; pct: number } {
+  const xp = Math.max(0, Math.floor(careerXp || 0));
+  const maxed = xp >= BP_TIERS_COUNT * XP_PER_TIER;
+  const tier = Math.min(BP_TIERS_COUNT, Math.floor(xp / XP_PER_TIER) + (maxed ? 0 : 1));
+  const into = maxed ? XP_PER_TIER : xp % XP_PER_TIER;
+  return { tier, into, pct: into / XP_PER_TIER };
+}
