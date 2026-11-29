@@ -5,7 +5,7 @@
  */
 import { generateWorld } from "../src/lib/game/worldgen";
 import { GameEngine } from "../src/lib/game/engine";
-import { HEARSE_TYPE, HEARSE_GUARD_COUNT, POINTS_HEARSE_BONUS, randomAppearance } from "../src/lib/game/constants";
+import { HEARSE_TYPE, HEARSE_GUARD_COUNT_MAX, POINTS_HEARSE_BONUS, randomAppearance } from "../src/lib/game/constants";
 import type { OwnedGear } from "../src/lib/game/shop";
 
 const toasts: string[] = [];
@@ -39,7 +39,7 @@ eng.player.z = car.z + 2.5;
 const hearse = (eng as unknown as { hearseCar(): { t: number } | null }).hearseCar();
 ok(!!hearse, "engine resolves the hearse car");
 eng.interact(); // nearest car = the hearse → enterCar → guardian gate
-ok(eng.hearseGuards.length === HEARSE_GUARD_COUNT, `guardian pack spawned (${eng.hearseGuards.length} === ${HEARSE_GUARD_COUNT})`);
+ok(eng.hearseGuards.length === HEARSE_GUARD_COUNT_MAX, `guardian pack spawned (${eng.hearseGuards.length} === ${HEARSE_GUARD_COUNT_MAX})`);
 ok(!eng.drive, "drive NOT granted while guardians live");
 ok(toasts.some((t) => t.includes("guardians rise")), "rise toast shown");
 ok(eng.hearseGuardRev > 0, "renderer rev bumped");

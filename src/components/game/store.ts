@@ -414,7 +414,7 @@ export const emptyHud: HudData = {
   hasLicense: false, driving: false, riding: false, speed: 0,
   /* --- 7 Nights --- */
   nightNo: 1, phase: "day", phaseLeft: 0, wood: 0, rock: 0,
-  tools: [], held: -1, youPossessed: false, youFed: 0, beastCount: 0, crewAlive: 99, crew: [],
+  tools: [], held: -1, youPossessed: false, youFed: 0, lifePct: 1, beastCount: 0, crewAlive: 99, crew: [],
   attackReady: true, clue: null,
   /* --- 🧱 THE WALL + 🌅 pre-dawn warning --- */
   zoneLevel: 0, zoneR: 712, outsideWall: false, dawnLeft: 0, dawnOutside: false, dawnR: 430,

@@ -932,14 +932,17 @@ export const DAWN_WARN_S = 30;       // 🌅 pre-dawn warning — the last 30s o
                                      // everyone the SUNRISE wall would catch: bots sprint home, the
                                      // HUD screams, an amber preview ring marks where dawn will land
 
-/* ---------- 📉 the endgame must COLLAPSE ----------
- *  Hard ceiling on how many AI contestants may still breathe at each dawn
- *  (index = the night that just passed). Feeding packs keep the lobby crowded
- *  on their own — every prey killed FEEDS a zombie that then survives the
- *  sunrise — so without a ceiling nights 5-7 still show crowds of "players".
- *  Surplus souls become quiet cold cases at sunrise (the wall's shadow took
- *  them). You are never counted; the 🌐 multiplayer roster is authoritative. */
-export const DAWN_ALIVE_CAP: readonly number[] = [0, 55, 30, 16, 9, 6, 4, 2];
+/* ---------- 🩸 DAWN MERCY — the unfed SURVIVE with burned-away life ----------
+ *  A turned soul who never FEEDS no longer crumbles to dust at sunrise
+ *  (nights 1-6). Instead the hunger PERMANENTLY burns a share of their life
+ *  away, keyed to the night that just ended (index = night number):
+ *      night 1 → 80% life left   ·  night 2 → 60%  ·  night 3 → 50%
+ *      night 4 → 40%             ·  night 5 → 30%  ·  night 6 → 20%
+ *  …and the LAST night (index 7) is still DEATH — the contest's final dawn
+ *  takes its due. Withered bodies are one grab from falling, so the lobby
+ *  still collapses night after night — but nobody dies at morning by clockwork:
+ *  every dawn survivor gets a WARNING of what failing the NEXT night costs. */
+export const DAWN_LIFE_PCT: readonly number[] = [1, 0.8, 0.6, 0.5, 0.4, 0.3, 0.2, 0];
 
 /* ---------- arms & tools (collect multiple of the same!) ---------- */
 export type ToolKind =

@@ -624,12 +624,21 @@ function CoordsChip({ px, pz }: { px: number; pz: number }) {
 }
 
 /* ----------------------------- bars ----------------------------- */
-function Bar({ v, color, icon, low = false }: { v: number; color: string; icon: React.ReactNode; low?: boolean }) {
+function Bar({ v, color, icon, low = false, burn = 0 }: { v: number; color: string; icon: React.ReactNode; low?: boolean; burn?: number }) {
   return (
     <div className="flex items-center gap-1.5">
       <span className="text-white drop-shadow">{icon}</span>
-      <div className={`h-3.5 w-28 overflow-hidden rounded-full border border-white/30 bg-black/35 sm:w-36 ${low ? "animate-pulse ring-1 ring-rose-300/70" : ""}`}>
+      <div className={`relative h-3.5 w-28 overflow-hidden rounded-full border border-white/30 bg-black/35 sm:w-36 ${low ? "animate-pulse ring-1 ring-rose-300/70" : ""}`}>
         <div className={`h-full rounded-full ${color} transition-[width] duration-200`} style={{ width: `${v}%` }} />
+        {/* 🩸 the dawn-mercy burn — the dark tip is life the hunger TOOK AWAY:
+            heals & snacks can never refill past the tick again until you win */}
+        {burn > 0 && (
+          <div
+            aria-hidden
+            className="absolute inset-y-0 right-0 border-l border-rose-400/70 bg-black/80"
+            style={{ width: `${burn}%` }}
+          />
+        )}
       </div>
     </div>
   );
@@ -1944,7 +1953,16 @@ export function Hud({ engine, onQuit }: { engine: GameEngine; onQuit?: () => voi
       {/* top-left: vitals — hidden while the free cam rides (dead souls have no heartbeat) */}
       {!hud.spec.on && (
       <div className="absolute left-3 top-3 flex flex-col gap-1.5 rounded-2xl bg-black/35 p-3 backdrop-blur-md">
-        <Bar v={hud.hp} color="bg-gradient-to-r from-rose-500 to-rose-400" icon={<Heart size={16} className="text-rose-300" fill="currentColor" />} low={hud.hp <= 30} />
+        <Bar v={hud.hp} burn={Math.max(0, 100 - Math.round(hud.lifePct * 100))} color="bg-gradient-to-r from-rose-500 to-rose-400" icon={<Heart size={16} className="text-rose-300" fill="currentColor" />} low={hud.hp <= 30} />
+        {hud.lifePct < 1 && (
+          <div
+            className="animate-pulse w-fit rounded-full bg-rose-950/70 px-2 py-0.5 text-[10px] font-black uppercase tracking-wider text-rose-300 ring-1 ring-rose-400/40"
+            role="status"
+            title="You survived a night WITHOUT feeding — the hunger burned your max life away. Feed tonight or it drops again (and the 7th night's failure is DEATH)!"
+          >
+            🩸 Life {Math.round(hud.lifePct * 100)}% — feed tonight or it drops
+          </div>
+        )}
         <Bar v={hud.stamina} color="bg-gradient-to-r from-amber-500 to-yellow-300" icon={<Zap size={16} className="text-amber-300" fill="currentColor" />} low={hud.stamina <= 15} />
         {hud.exhausted && (
           <div className="animate-pulse text-[10px] font-black uppercase tracking-wider text-amber-300">

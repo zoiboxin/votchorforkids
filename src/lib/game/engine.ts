@@ -18,7 +18,7 @@ import {
   POINTS_BUILD, POINTS_HARVEST, POINTS_KILL_BEAST, POINTS_KILL_GUARD, POINTS_KILL_PLAYER, POINTS_KILL_ZOMBIE, POINTS_HEARSE_BONUS, POINTS_NIGHT, POINTS_RIGHT_ACCUSE,
   POINTS_WRONG_ACCUSE, ROCK_HITS, ROCK_PER_BOULDER, TOOL_PICKUP_R, TOOL_SPAWN, TOOLS,
   TREE_HITS, WOOD_PER_TREE, WIN_BONUS, PLAYERS_TOTAL, ZOMBIE_CREW_DMG, ZOMBIE_HP,
-  ZONE_DRAIN_BASE, ZONE_DRAIN_STEP, ZONE_GRACE_S, DAWN_ALIVE_CAP, DAWN_WARN_S,
+  ZONE_DRAIN_BASE, ZONE_DRAIN_STEP, ZONE_GRACE_S, DAWN_LIFE_PCT, DAWN_WARN_S,
   MONEY_PER_PILE, CASH_RESPAWN_S, CREW_PURSE, CIV_PURSE, ZOMBIE_PURSE, POINTS_LOOT, POLICE_CREW,
   POLICE_OUTFITS,
   CIV_PANIC_R, CREW_PANIC_R, ZOMBIE_HUNT_R, ZOMBIE_SNIFF, ZOMBIE_SWARM_CAP,
@@ -243,6 +243,11 @@ export interface Crew extends SteerMemory {
   zombieTonight?: boolean;
   /** contestants this contestant's zombie devoured tonight — 0 by dawn = crumble */
   fed?: number;
+  /** 🩸 DAWN MERCY — fraction of full life this body still holds after surviving
+   *  a night UNFED (DAWN_LIFE_PCT: n1 → 0.8, n2 → 0.6 … n6 → 0.2, n7 → death).
+   *  Withered contestants regenerate & snack back up ONLY to this share — a
+   *  20% body falls to a single zombie grab. undefined = untouched. */
+  lifePct?: number;
   /** zombies this contestant fought off (contest stat) */
   cKills?: number;
   /* 🎯 prey latch (possessed hunters) — same anti-funnel fix as the shamblers:
@@ -516,6 +521,9 @@ export interface HudData {
   youPossessed: boolean;
   /** 🩸 souls YOU fed on tonight while possessed — 0 by dawn = you crumble */
   youFed: number;
+  /** 🩸 your max-life share after surviving a night unfed (1 = untouched —
+   *  dawn mercy burns it down night after night: 0.8, 0.6, 0.5 … 0.2) */
+  lifePct: number;
   /** how many beasts stalk the night — possessed crew (alive) + you if possessed */
   beastCount: number;
   /** survivors still breathing (crew only — you make crewAlive + 1) */
@@ -653,6 +661,10 @@ export class GameEngine {
   input = { f: 0, r: 0, sprint: false, jump: false, turn: 0, yaw: Math.PI, pitch: 0.32, mouseAt: 0 };
   touchMove = { active: false, sprint: false };
   hp = 100; stamina = 100;
+  /** 🩸 DAWN MERCY — your max-life share. Survive a night UNFED and the hunger
+   *  burns it down per DAWN_LIFE_PCT (80% → 60% → 50% → 40% → 30% → 20%),
+   *  night 7's failure is still DEATH. Healing & snacks refill only to this. */
+  lifePct = 1;
   inv: { def: number; count: number }[] = []; // pocketed food, used from the HUD item bar
   hurtT = 0;                // red damage-flash timer
   pickupT = 0;              // 🧰 1 → 0 just pocketed a world tool — plays the Pick up clip
@@ -2131,6 +2143,7 @@ export class GameEngine {
     this.player = newBody(this.playerSpawn.x, this.playerSpawn.z);
     this.traceBuf = []; this.traceT = 0; this.nightDeaths = []; // fresh forensics per run
     this.hp = 100; this.stamina = 100; this.stars = 0; this.starTimer = 0; this.chased = false;
+    this.lifePct = 1; // 🩸 a fresh run starts with a whole body — the dawn mercy resets
     this.crimeReport = null; this.botLootCd = 0; this.botDeathCd = 0; this.msAnnounced = PLAYERS_TOTAL;
     this.lastToastMsg = ""; this.lastToastT = 0; // 📣 the duplicate guard rewinds too
     this.setPersonalPause(false); this.pauseLog = []; this.spectating = false; this.specName = ""; this.specKey = ""; this.autoSpecDone = false;
@@ -4041,12 +4054,12 @@ export class GameEngine {
     this.inv[idx].count--;
     if (this.inv[idx].count <= 0) this.inv.splice(idx, 1);
     this.snacksEaten++; // 📅 daily-task counter
-    this.hp = clamp(this.hp + d.hp, 0, 100);
+    this.hp = clamp(this.hp + d.hp, 0, this.maxHp()); // 🩸 the withered can't eat past their burned max
     this.stamina = clamp(this.stamina + d.stamina, 0, 100);
     this.player.stamina = this.stamina; // keep the movement body in sync
     // record what this snack actually restored so the HUD can float +❤/+⚡ chips
     this.lastGain = {
-      hp: Math.round(d.hp > 0 ? Math.min(d.hp, Math.max(0, 100 - (this.hp - d.hp))) : 0),
+      hp: Math.round(d.hp > 0 ? Math.min(d.hp, Math.max(0, this.maxHp() - (this.hp - d.hp))) : 0),
       stamina: Math.round(d.stamina > 0 ? Math.min(d.stamina, Math.max(0, 100 - (this.stamina - d.stamina))) : 0),
       at: Date.now(),
     };
@@ -4219,7 +4232,7 @@ export class GameEngine {
         x: spot.x, z: spot.z, vx: 0, vz: 0, face: this.rnd() * Math.PI * 2,
         alive: true, mode: "wander", tx: spot.x, tz: spot.z,
         timer: range(this.rnd, 2, 6), phase: Math.random() * 6,
-        hp: CREW_HP, touchCd: 0, attackAnimT: 0, deathX: 0, deathZ: 0, clue: "", inspected: false,
+        hp: CREW_HP, touchCd: 0, attackAnimT: 0, deathX: 0, deathZ: 0, clue: "", inspected: false, lifePct: 1,
         purse: Math.round(range(this.rnd, CREW_PURSE[0], CREW_PURSE[1])),
         // 🎒 every contestant starts with pocket change; wood/stone/snack fill up as they work & forage
         carry: { wood: 0, rock: 0, snack: null, coins: Math.round(range(this.rnd, 3, 12)) },
@@ -4378,6 +4391,13 @@ export class GameEngine {
             this.phase = "day";
             this.phaseT = PHASE_DAY_S;
             this.toast(`☀️ DAY ${this.nightNo} of ${NIGHTS_TOTAL} — gather, build… and find the suspect.`, "info");
+            // ⚠️ the withered get their morning warning again — the hunger
+            // returns tonight and EVERY failed night burns deeper (…→ DEATH on 7)
+            if (this.lifePct < 1) {
+              const nextRung = DAWN_LIFE_PCT[Math.min(this.nightNo, NIGHTS_TOTAL)];
+              const rungTxt = nextRung <= 0 ? "DEATH" : `${Math.round(nextRung * 100)}%`;
+              this.toast(`⚠️ You're still at ${Math.round(this.lifePct * 100)}% life from last night. Fail to feed TONIGHT and it drops to ${rungTxt}.`, "bad");
+            }
           }
           break;
       }
@@ -4389,6 +4409,12 @@ export class GameEngine {
     if (this.previewClockPinned) target = this.previewClockValue; // 🌗 ?clock= tour — the sky stays pinned
     this.clock += (target - this.clock) * Math.min(1, dt * 2.4);
   }
+
+  /** 🩸 the player's effective max hp — the dawn mercy caps every heal at this. */
+  private maxHp(): number { return 100 * this.lifePct; }
+
+  /** 🩸 a contestant's effective max hp — CREW_HP scaled by their dawn-mercy share. */
+  private crewMaxHp(c: Crew): number { return CREW_HP * (c.lifePct ?? 1); }
 
   /** Dusk: the contest takes its due — ~HALF of everyone still alive TURNS.
    *  The turned must FEED on a survivor before dawn or crumble with the sunrise.
@@ -4407,29 +4433,11 @@ export class GameEngine {
       this.nightDeaths = []; // fresh pile forensics each night
       return;
     }
-    // 🧱 late-nights cull — with the wall ring tiny, the weak get claimed each
-    // dusk (exhaustion, the cold, the things in the dark): night 5 takes ~22%
-    // of the lobby, night 6 ~30%, night 7 ~40%. Without this the feeding packs
-    // keep the town crowded through the endgame — the last nights must COLLAPSE
-    // toward the final duel. Solo only; the 🌐 roster is authoritative elsewhere.
-    if (this.nightNo >= 5 && !this.mp) {
-      const share = this.nightNo === 5 ? 0.22 : this.nightNo === 6 ? 0.3 : 0.4;
-      const pool = this.crew.map((c, i) => (c.alive ? i : -1)).filter((i) => i >= 0);
-      const aliveAll0 = pool.length + this.remotes.filter((r) => r.alive).length + (this.lost ? 0 : 1);
-      if (aliveAll0 > 4 && pool.length > 1) {
-        const n = Math.min(pool.length - 1, Math.round(pool.length * share));
-        for (let i = pool.length - 1; i > 0; i--) { const j = Math.floor(this.rnd() * (i + 1)); [pool[i], pool[j]] = [pool[j], pool[i]]; }
-        for (let k = 0; k < n; k++) {
-          this.killCrew(pool[k], false, -1, true); // silent — the summary toast below carries it
-          this.crew[pool[k]].clue = "no wounds at all — they just stopped, cold, mid-step. The night itself took them.";
-        }
-        if (n > 0) {
-          const alive = this.crew.filter((c) => c.alive).length;
-          this.toast(`🧱 The wall's shadow takes ${n} — too slow reaching shelter. ${alive} of ${PLAYERS_TOTAL} still breathe.`, "bad");
-          this.trace(`🧱 dusk n${this.nightNo} cull: ${n} of ${pool.length} claimed (${alive} alive after)`);
-        }
-      }
-    }
+    // 🩸 THE DAWN MERCY REPLACED THE CULL — the old late-night "wall's shadow"
+    // clockwork deaths (22-40% of the lobby claimed at dusk) are gone: nobody
+    // dies at morning OR dusk by roulette any more. The lobby collapses on its
+    // own now — every unfed dawn survivor carries a permanently withered body
+    // (DAWN_LIFE_PCT) that one good grab can finish, and night 7's unfed die.
     const aliveIdx = this.crew.map((c, i) => (c.alive ? i : -1)).filter((i) => i >= 0);
     const aliveAll = aliveIdx.length + this.remotes.filter((r) => r.alive).length + (this.lost ? 0 : 1);
     this.possessed = [];
@@ -4451,8 +4459,13 @@ export class GameEngine {
       && (PLAYER_NIGHTS.includes(this.nightNo) || this.rnd() < POSSESS_PLAYER_CHANCE)) {
       this.youPossessed = true;
       this.held = -1; // the beast's hands are its weapons
-      this.toast("🌙 THE SPIRIT CHOSE YOU — tonight YOU are the beast. FEED on the living before dawn… or crumble with it.", "bad");
-      this.trace(`🌙 dusk n${this.nightNo}: the PLAYER turns tonight (${PLAYER_NIGHTS.includes(this.nightNo) ? "destined night" : "random roll"})`);
+      // ⚠️ the WARNING rides the turn itself — you know EXACTLY what failing
+      // this night costs BEFORE the dark takes you (n1 → 80% life … n6 → 20%,
+      // night 7 → DEATH). No surprises at sunrise, only consequences.
+      const duskCost = DAWN_LIFE_PCT[Math.min(this.nightNo, NIGHTS_TOTAL)];
+      const duskCostTxt = duskCost <= 0 ? "DEATH" : `${Math.round(duskCost * 100)}% life`;
+      this.toast(`🌙 THE SPIRIT CHOSE YOU — tonight YOU are the beast. FEED on the living before dawn… or crumble with it. ⚠️ WARNING: no meal by sunrise costs ${duskCostTxt}!`, "bad");
+      this.trace(`🌙 dusk n${this.nightNo}: the PLAYER turns tonight (${PLAYER_NIGHTS.includes(this.nightNo) ? "destined night" : "random roll"}); fail cost = ${duskCostTxt}`);
     }
     sfx.howl();
     if (want > 0) this.toast(`🌙 DUSK — ${want} of ${aliveAll} survivors are TURNING. They must FEED before dawn… or crumble.`, "bad");
@@ -4477,10 +4490,12 @@ export class GameEngine {
       this.toast(`🌑 NIGHT ${this.nightNo} — ${zc} rise${zc > 1 ? "" : "s"} from the dirt where they stood. They HUNT you. FIGHT (F) or RUN!`, "bad");
     }
     // 🩸 the hunger wakes IN YOU — the beast rises where YOU stand: claw (F)
-    // the living, FEED before dawn, or crumble with the sunrise
+    // the living, FEED before dawn, or the sunrise burns your life down a rung
     if (!this.mp && this.youPossessed && !this.lost) {
       sfx.howl();
-      this.toast("🌑 THE HUNGER WAKES IN YOU — claw (F) the living and FEED before dawn. The pack will not spare you… the sun will not either!", "bad");
+      const nightCost = DAWN_LIFE_PCT[Math.min(this.nightNo, NIGHTS_TOTAL)];
+      const nightCostTxt = nightCost <= 0 ? "DEATH — the last night spares NOBODY" : `${Math.round(nightCost * 100)}% life`;
+      this.toast(`🌑 THE HUNGER WAKES IN YOU — claw (F) the living and FEED before dawn. The pack will not spare you… the sun will not either! ⚠️ No meal by sunrise = ${nightCostTxt}.`, "bad");
     }
     // 🐕‍🦺 the dark takes the strays too — every dog in town turns into a
     // rotting hound. Faster than any shambler, but frail: 3 punches ends one.
@@ -4517,23 +4532,49 @@ export class GameEngine {
     }
   }
 
-  /** Dawn: the contest's reckoning. The turned who never FEED crumble with the
-   *  sunrise; everyone who fed walks into the day. Nights survived + recap. */
+  /** Dawn: the contest's reckoning. The turned who never FEED walk into the
+   *  day with their life BURNED down a rung (n1 → 80% … n6 → 20%) — only the
+   *  LAST night's unfed die. Nights survived + recap. */
   private endNight(early: boolean) {
     let crumbled = 0;
+    let withered = 0;
     for (let i = 0; i < this.crew.length; i++) {
       const c = this.crew[i];
       if (!c.zombieTonight) continue;
-      if (c.alive && (c.fed ?? 0) <= 0) { this.killCrew(i, false, -1, true); crumbled++; } // the hunger won
+      if (c.alive && (c.fed ?? 0) <= 0) {
+        // 🩸 DAWN MERCY — the unfed no longer crumble to dust (nights 1-6):
+        // they walk into the day with the hunger's share of their life BURNED
+        // away (n1 → 80% … n6 → 20%). Only the LAST night's failure is fatal.
+        const dawnCost = DAWN_LIFE_PCT[Math.min(this.nightNo, NIGHTS_TOTAL)];
+        if (dawnCost <= 0) {
+          this.killCrew(i, false, -1, true); crumbled++; // the last night takes its due
+        } else {
+          c.lifePct = dawnCost;
+          c.hp = Math.min(c.hp, this.crewMaxHp(c)); // the withering caps every future heal
+          withered++;
+        }
+      }
       c.zombieTonight = false; c.fed = 0;
     }
     // 🩸 the possessed PLAYER must feed too — no kill before sunrise and the
-    // dawn light crumbles you like any other unfed husk
+    // hunger burns YOUR life down the same ladder (night 7 still kills you)
     const youWereBeast = this.youPossessed;
     if (!this.mp && youWereBeast && !this.lost) {
       if (this.youFed <= 0) {
-        this.toast("🩸 You never FEED — the sunrise crumbles you to dust. The night claims its own…", "bad");
-        this.die();
+        const youCost = DAWN_LIFE_PCT[Math.min(this.nightNo, NIGHTS_TOTAL)];
+        if (youCost <= 0) {
+          this.toast("🩸 You never FEED — the sunrise crumbles you to dust. The night claims its own…", "bad");
+          this.die();
+        } else {
+          // ⚠️ WARNING FOR THE NEXT DAY — you didn't survive clean, and tomorrow
+          // the hunger returns: the toast names the EXACT price of failing again
+          this.lifePct = youCost;
+          this.hp = Math.min(this.hp, this.maxHp());
+          const nxt = DAWN_LIFE_PCT[Math.min(this.nightNo + 1, NIGHTS_TOTAL)];
+          const nxtTxt = nxt <= 0 ? "DEATH" : `${Math.round(nxt * 100)}%`;
+          this.toast(`⚠️ WARNING — you did NOT survive the night clean: the hunger burned your life to ${Math.round(youCost * 100)}%. It returns tonight — feed before dawn or your life drops to ${nxtTxt}.`, "bad");
+          this.trace(`🩸 dawn n${this.nightNo}: the player survived UNFED — life capped at ${Math.round(youCost * 100)}% (next failure = ${nxtTxt})`);
+        }
       } else {
         this.toast(`🩸 You fed on ${this.youFed} — the hunger sleeps. You wake HUMAN again.`, "good");
       }
@@ -4555,27 +4596,9 @@ export class GameEngine {
     }
     this.zombies = [];
     this.zRev++;
-    // 📉 DAWN ALIVE CAP — the endgame must collapse toward the final duel. Feeding
-    //  packs keep the lobby crowded on their own (every prey killed FEEDS a zombie
-    //  that then survives the sunrise), so however the night played out the sunrise
-    //  enforces the ceiling: surplus contestants become quiet cold cases — the
-    //  wall's shadow took them mid-step. Solo only; the 🌐 roster is authoritative.
-    if (!this.mp) {
-      const cap = DAWN_ALIVE_CAP[Math.min(this.nightNo, DAWN_ALIVE_CAP.length - 1)];
-      const aliveIdx = this.crew.map((c, i) => (c.alive ? i : -1)).filter((i) => i >= 0);
-      let over = aliveIdx.length - cap;
-      if (over > 0 && aliveIdx.length > 1) {
-        over = Math.min(over, aliveIdx.length - 1); // never take the LAST contestant here
-        for (let i = aliveIdx.length - 1; i > 0; i--) { const j = Math.floor(this.rnd() * (i + 1)); [aliveIdx[i], aliveIdx[j]] = [aliveIdx[j], aliveIdx[i]]; }
-        for (let k = 0; k < over; k++) {
-          this.killCrew(aliveIdx[k], false, -1, true); // silent — the summary toast below carries it
-          this.crew[aliveIdx[k]].clue = "no wounds at all — they just stopped, cold, mid-step. The night itself took them.";
-        }
-        const left = this.crew.filter((c) => c.alive).length;
-        this.toast(`🌅 Sunrise reveals ${over} more the night claimed — ${left} of ${PLAYERS_TOTAL} still breathe.`, "bad");
-        this.trace(`📉 dawn n${this.nightNo} collapse: ${over} over cap ${cap} claimed (${left} crew alive after)`);
-      }
-    }
+    // 🩸 THE DAWN CAP IS GONE — nobody dies at sunrise by head-count any more.
+    // The withered-ladder (DAWN_LIFE_PCT) collapses the lobby on its own: every
+    // unfed dawn survivor is one grab from falling, and night 7's unfed die.
     this.nightsSurvived = Math.min(NIGHTS_TOTAL, this.nightNo);
     // 🔍 dawn forensics — the "everyone died in the same place" report card
     if (this.nightDeaths.length > 0) {
@@ -4635,6 +4658,15 @@ export class GameEngine {
     }
     if (!early) this.points += POINTS_NIGHT;
     if (crumbled > 0) this.toast(`💀 ${crumbled} zombie${crumbled > 1 ? "s" : ""} crumbled at sunrise — the hunger won.`, "info");
+    // ⚠️ THE MORNING WARNING — the lobby hears exactly who walked out unfed and
+    // what failing the NEXT night costs (the ladders' next rung, or DEATH on 7)
+    if (withered > 0) {
+      const burned = DAWN_LIFE_PCT[Math.min(this.nightNo, NIGHTS_TOTAL)];
+      const nxt = DAWN_LIFE_PCT[Math.min(this.nightNo + 1, NIGHTS_TOTAL)];
+      const nxtTxt = nxt <= 0 ? "DEATH" : `${Math.round(nxt * 100)}% life`;
+      this.toast(`🩸 ${withered} soul${withered > 1 ? "s" : ""} never fed — life burned to ${Math.round(burned * 100)}%. ⚠️ WARNING: fail again tonight and it drops to ${nxtTxt}.`, "bad");
+      this.trace(`🩸 dawn n${this.nightNo}: ${withered} unfed survivors withered to ${Math.round(burned * 100)}% life (next rung = ${nxtTxt})`);
+    }
     // 🌤️ the living city refills — but the later nights scare newcomers off:
     // dawns after nights 1-2 the town repopulates like nothing happened, night 3
     // only the brave return, night 4 a last trickle, and from night 5 on the
@@ -4774,8 +4806,8 @@ export class GameEngine {
       if ((c.getupT ?? 0) > 0) { c.getupT = Math.max(0, (c.getupT ?? 0) - dt / PED_GETUP_S); continue; }
       // 🩹 out-of-combat healing — a bot that fled a fight (and isn't being
       // chased) slowly patches up, so fleeing is a REAL strategy, not a delay
-      if ((c.fearT ?? 0) > 0 && (c.retaliateT ?? 0) <= 0 && c.hp < CREW_HP) {
-        c.hp = Math.min(CREW_HP, c.hp + 5 * dt);
+      if ((c.fearT ?? 0) > 0 && (c.retaliateT ?? 0) <= 0 && c.hp < this.crewMaxHp(c)) {
+        c.hp = Math.min(this.crewMaxHp(c), c.hp + 5 * dt); // 🩸 the withered never regrow past their burned share
       }
       // 🤖 THE HOST'S BOT TOWN IS THE TRUTH — once the crew mirror is live the
       // guest's private forage/hide/joyride brains park for good (a private
@@ -5036,7 +5068,14 @@ export class GameEngine {
           if (this.rnd() < 0.22 && d2p < 60 * 60) {
             c.tx = p.x + range(this.rnd, -7, 7); c.tz = p.z + range(this.rnd, -7, 7);
           } else {
-            const t = spotNear(this.rnd, this.world, c.x, c.z, 12, 70);
+            let t = spotNear(this.rnd, this.world, c.x, c.z, 12, 70);
+            // 🩸 IMPROVED BOTS — withered survivors (a dawn-mercy body) DREAD the
+            // graveyard: they refuse to wander near the dirt that almost took them
+            if ((c.lifePct ?? 1) < 1) {
+              for (let tries = 0; tries < 3 && Math.hypot(t.x - GRAVEYARD.x, t.z - GRAVEYARD.z) < GRAVEYARD.r + 14; tries++) {
+                t = spotNear(this.rnd, this.world, c.x, c.z, 12, 70);
+              }
+            }
             c.tx = t.x; c.tz = t.z;
           }
           c.timer = range(this.rnd, 5, 11);
@@ -5057,7 +5096,10 @@ export class GameEngine {
         // circle sprints for shelter so morning doesn't catch them in the
         // death ground (the wall tightens the second the sun rises)
         const dawnRush = this.dawnLeft > 0 && Math.hypot(c.x, c.z) > this.dawnWallRadius() - 10;
-        stepNpc(c, h.x, h.z, CREW_SPEED * (dawnRush ? 1.7 : 1.3) * ((c.boostT ?? 0) > 0 ? CREW_BOOST_MULT : 1), dt, this.world);
+        // 🩸 IMPROVED BOTS — a withered body RUNS harder for shelter: it already
+        // knows what one bad night costs (20% bodies sprint like it's dawn rush)
+        const scared = (c.lifePct ?? 1) < 0.35;
+        stepNpc(c, h.x, h.z, CREW_SPEED * (dawnRush ? 1.7 : scared ? 1.6 : 1.3) * ((c.boostT ?? 0) > 0 ? CREW_BOOST_MULT : 1), dt, this.world);
       } else {
         c.vx *= 0.8; c.vz *= 0.8;
       }
@@ -5126,6 +5168,10 @@ export class GameEngine {
       const d = dist2(c.x, c.z, it.x, it.z);
       if (d < bd && free(`food:${it.id}`)) { bd = d; best = { kind: "food", id: it.id, x: it.x, z: it.z }; }
     }
+    // 🩸 IMPROVED BOTS — a HURT bot skips the greedy scan and beelines the
+    // nearest snack: healing beats loot when you're bleeding (withered bodies
+    // from the dawn mercy hug every snack they can find)
+    if (c.hp < this.crewMaxHp(c) * 0.6) return best;
     for (const l of this.loot) {
       if (skip && skip.kind === "loot" && skip.id === l.id) continue;
       const d = dist2(c.x, c.z, l.x, l.z);
@@ -5155,7 +5201,7 @@ export class GameEngine {
       if (c.hp >= CREW_HP * 0.85 && !c.carry?.snack && c.carry) {
         c.carry.snack = it.def;
       } else {
-        c.hp = Math.min(CREW_HP, c.hp + ITEMS[it.def].hp); // snacks mend bots too
+        c.hp = Math.min(this.crewMaxHp(c), c.hp + ITEMS[it.def].hp); // snacks mend bots too (only up to their burned max)
       }
       if (this.mp) this.netEmit?.({ t: "pickup", kind: "item", id: it.id });
       this.fxQueue.push({ type: "confetti", x: it.x, y: 1.0, z: it.z, hue: 0.32 });
@@ -6637,6 +6683,9 @@ export class GameEngine {
       if (d2 > sniff2) continue;
       let w = 1 / (Math.sqrt(d2) + 8);
       if ((this.preyLoad.get(c.id) ?? 0) >= o.cap) w *= 0.05; // swarmed — look elsewhere
+      // 🩸 IMPROVED BOTS — the pack SMELLS blood: a withered body (dawn mercy
+      // burn) or a wounded one reads up to 2.6× more tempting than a healthy soul
+      w *= 1 + 1.6 * (1 - Math.min(1, c.hp / this.crewMaxHp(c)));
       cands.push({ kind: "crew", ci, civ: null, slot: -1, w });
     }
     if (o.includeCivs) {
@@ -6666,12 +6715,15 @@ export class GameEngine {
         if (d2 > sniff2) continue;
         let w = 0.6 / (Math.sqrt(d2) + 8);
         if ((this.preyLoad.get(cp.id) ?? 0) >= o.cap) w *= 0.05; // swarmed — look elsewhere
+        w *= 1 + 1.6 * (1 - Math.min(1, (cp.hp ?? COP_HP) / COP_HP)); // 🩸 wounded law reads tempting too
         cands.push({ kind: "cop", ci: -1, civ: cp, slot: -1, w });
       }
     }
     if (o.includeYou) {
       const d2 = dist2(self.x, self.z, this.player.x, this.player.z);
-      if (d2 <= sniff2) cands.push({ kind: "you", ci: -1, civ: null, slot: -1, w: 1 / (Math.sqrt(d2) + 8) });
+      // 🩸 and YOU — the pack can smell YOUR wounds (withered life included)
+      const wy = (1 / (Math.sqrt(d2) + 8)) * (1 + 1.6 * (1 - Math.min(1, this.hp / this.maxHp())));
+      if (d2 <= sniff2) cands.push({ kind: "you", ci: -1, civ: null, slot: -1, w: wy });
     }
     if (!cands.length) return null;
     // weighted roll — near prey are LIKELY, far prey are POSSIBLE
@@ -7183,7 +7235,7 @@ export class GameEngine {
     // before the death check runs; that was the heal-dodge race)
     this.calmT = this.hurtT > 0 ? 0 : this.calmT + dt;
     const healRate = this.calmT > 5 ? 2.8 : 1.2;
-    if (this.hp > 0 && !this.lost) this.hp = Math.min(100, this.hp + healRate * dt * AGE_STATS[this.look.age].regen);
+    if (this.hp > 0 && !this.lost) this.hp = Math.min(this.maxHp(), this.hp + healRate * dt * AGE_STATS[this.look.age].regen); // 🩸 capped by the dawn-mercy burn
     // 🚗 driverless cars coast & decelerate; car-meets-car crunch cooldown ticks
     this.stepCarPhysics(dt);
     this.stepRemoteCars(dt); // 🌐 remote-driven cars mirror their real driver
@@ -7858,7 +7910,7 @@ export class GameEngine {
     // — the always-lit 🏕️ jungle camps count as campfires too
     if (this.phase === "day" || this.phase === "dawn") {
       const f = this.nearFire(p.x, p.z);
-      if (f && dist2(p.x, p.z, f.x, f.z) < 5 * 5) this.hp = Math.min(100, this.hp + 2.5 * dt);
+      if (f && dist2(p.x, p.z, f.x, f.z) < 5 * 5) this.hp = Math.min(this.maxHp(), this.hp + 2.5 * dt); // 🩸 campfire warmth respects the burn
     }
 
     /* --- zombies (graveyard) — they rise at night, fear fire, and can be SLAIN --- */
@@ -8791,6 +8843,7 @@ export class GameEngine {
       held: this.held,
       youPossessed: this.youPossessed,
       youFed: this.youFed,
+      lifePct: this.lifePct,
       beastCount: this.zombies.filter((z) => !z.dead).length, // contest: how many risen hunters roam
       kills: this.kills,
       crewAlive: this.crew.filter((c) => c.alive).length,

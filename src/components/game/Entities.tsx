@@ -2120,6 +2120,9 @@ export function RemotesView({ engine }: { engine: GameEngine }) {
     const t = engine.elapsed;
     const cam = s.camera.position;
     const dt = Math.min(0.05, dt0);
+    // 🌙 names hide at dusk & night — badges are a DAYLIGHT thing: nobody may
+    // know who killed who in the dark (real souls included, bots' rule for all)
+    const namesHidden = engine.phase === "dusk" || engine.phase === "night";
     engine.remotes.forEach((r) => {
       const v = rigs.find((x) => x.slot === r.slot);
       if (!v) return;
@@ -2176,7 +2179,7 @@ export function RemotesView({ engine }: { engine: GameEngine }) {
           if (body.scale.x !== 1) body.scale.setScalar(1);
           poseCharacter(body, 0, t, { phase: r.slot * 1.7, drive: true, bike: isBikeType(car.t) });
           const closeCar = d2 < DETAIL_SQ;
-          if (v.tag) v.tag.visible = closeCar; // 🌐 real players keep their names — even mid-ride
+          if (v.tag) v.tag.visible = closeCar && !namesHidden; // 🌐 real players' names follow the same day-only rule
           if (v.btag) v.btag.visible = false;
           if (v.ptag) v.ptag.visible = false;
         } else {
@@ -2243,11 +2246,12 @@ export function RemotesView({ engine }: { engine: GameEngine }) {
       // ⏸ their personal pause is on — the ⏸ tag outranks the plain name (and the
       // beast hunt mark): a frozen body must read as AFK, never as a laggy ghost
       if (v.ptag) {
-        v.ptag.visible = r.paused ? close : false;
+        v.ptag.visible = r.paused ? (close && !namesHidden) : false;
         if (r.paused) tag.visible = false;
       }
-      // 🌐 real players KEEP their names at night — the mystery is about the crew bots
-      if (tag && !r.paused) tag.visible = close;
+      // 🌙 names vanish after sundown — day shows every badge, night strips ALL
+      // identities: bots, souls, beasts alike. Nobody knows who killed who.
+      if (tag && !r.paused) tag.visible = close && !namesHidden;
     });
   });
 
