@@ -134,6 +134,8 @@ export const sfx = {
   zdog: () => { tone(88, 0.7, "sawtooth", 0.24, 56); tone(126, 0.5, "square", 0.09, 72, 0.1); noise(0.55, 0.11, 240, 0.08); },
   // dawn bell — relief
   bell: () => { tone(660, 0.7, "sine", 0.3, 659); tone(990, 0.5, "sine", 0.12, undefined, 0.02); },
+  // 🔔 chat notification — bright two-note desk-bell "ding!" for incoming messages
+  ding: () => { tone(1244, 0.14, "sine", 0.32); tone(1864, 0.22, "sine", 0.22, undefined, 0.08); },
   /* ------- 🌲 deep-jungle night — the scary set ------- */
   // owl — the classic two-note "hoo-HOO" drifting through the trees
   owl: () => { tone(486, 0.28, "sine", 0.16, 442); tone(418, 0.5, "sine", 0.18, 396, 0.34); noise(0.5, 0.014, 900, 0.3); },

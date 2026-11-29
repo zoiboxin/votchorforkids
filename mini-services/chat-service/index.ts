@@ -397,6 +397,31 @@ io.on("connection", (socket) => {
   socket.emit("chat:history", history.slice(-REPLAY_CAP));
   io.emit("chat:presence", { online: soulsOnline() });
 
+  /* 📜 load-earlier pagination — the panel asks for the next older batch below
+   * a timestamp and we read straight from SQLite, so "previous days" scroll
+   * back through the whole 7-day window instead of stopping at the replay
+   * tail. Answered via ack: { ok, messages (ascending), hasMore }. */
+  const OLDER_BATCH = 150;
+  socket.on("chat:older", (raw: unknown, ack?: (res: unknown) => void) => {
+    try {
+      const body = (raw ?? {}) as { before?: unknown };
+      const before =
+        typeof body.before === "number" && Number.isFinite(body.before)
+          ? body.before
+          : Date.now();
+      const rows = db
+        .query(
+          "SELECT id, name, msg, ts FROM messages WHERE flagged = 0 AND ts < ? ORDER BY ts DESC LIMIT ?"
+        )
+        .all(before, OLDER_BATCH) as ChatMsg[];
+      const batch = rows.reverse(); // ascending — the client prepends as-is
+      ack?.({ ok: true, messages: batch, hasMore: batch.length === OLDER_BATCH });
+    } catch (e) {
+      console.error("chat:older failed:", e);
+      ack?.({ ok: false, messages: [], hasMore: false });
+    }
+  });
+
   socket.on("chat:send", (raw: unknown) => {
     const body = (raw ?? {}) as { name?: unknown; msg?: unknown };
     const name =

@@ -34,9 +34,9 @@ import { useEffect, useRef, useState } from "react";
 import { motion } from "framer-motion";
 import { io, type Socket } from "socket.io-client";
 import {
-  CalendarDays, Cloud, CloudOff, CloudUpload, Crown,
-  Info, MessageSquare, Pencil, Play, Send, Settings, Sparkles, Star,
-  Users, X, Zap,
+  Bell, BellOff, CalendarDays, Clock, Cloud, CloudOff, CloudUpload, Crown,
+  Eraser, Info, MessageSquare, Pencil, Play, Send, Settings, Sparkles, Star,
+  Users, UserX, X, Zap,
   type LucideIcon,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
@@ -47,7 +47,7 @@ import {
 } from "@/lib/game/constants";
 import { rankFor } from "@/lib/game/ranks";
 import { primeAudio, sfx, startMusic } from "@/lib/game/audio";
-import { storageBlocked } from "@/lib/game/storage";
+import { storageBlocked, lsGet, lsSet } from "@/lib/game/storage";
 import { useGame, type Screen } from "./store";
 import { HowToPlay, SettingsDialog, StatsDialog, HistoryDialog } from "./Panels";
 import { RankBadge } from "./RankCard";
@@ -97,6 +97,20 @@ function Panel({ children, className = "" }: { children: React.ReactNode; classN
  * that arrived while the panel was closed — opening the panel marks them seen
  * and the badge clears. History catch-up never pings the badge.
  *
+ * 📜 Previous days: the panel starts at the newest 300 stored lines and a
+ * "Load earlier messages" button pages further back through the 7-day window
+ * (150 per batch, straight from SQLite) with DAY DIVIDERS (Today / Yesterday
+ * / date) and optional timestamps, so the whole week of chatter is readable.
+ *
+ * 🔔 A desk-bell "ding" rings on every incoming message from other souls —
+ * toggled from the panel's gear menu (⚙️ Chat settings: bell, timestamps,
+ * blocked-souls list, clear panel).
+ *
+ * ⛔ Blocking: a small user-x button on any message (hover) hides that soul
+ * instantly — their lines vanish from the view and never ring the bell — and
+ * the gear menu lists everyone blocked with one-tap Unblock. The block list
+ * persists in safeStorage (survives refreshes; session-only in the sandbox).
+ *
  * 🛡️ Moderation aware: the relay silently refuses muted/banned senders and
  * answers with chat:muted / chat:banned; abusive language never broadcasts
  * and answers chat:blocked with the strike count (3 strikes → 30 min auto-
@@ -107,8 +121,34 @@ interface ChatMsg { id: string; name: string; msg: string; ts: number }
 const CHAT_PORT = 3003;
 
 /* how many lines the panel keeps in view — the relay stores a full 7 days and
- * replays the newest 300 on (re)connect, so a refresh re-shows the week */
-const CHAT_VIEW_CAP = 300;
+ * replays the newest 300 on (re)connect; "Load earlier messages" pages further
+ * back through the archive and the tail may grow to this ceiling */
+const CHAT_VIEW_CAP = 800;
+
+/* the relay pages the 7-day archive 150 lines per "chat:older" request */
+const CHAT_OLDER_BATCH = 150;
+
+/* per-device chat prefs (safeStorage — survives refreshes, session-only when
+ * the sandboxed preview blocks real localStorage) */
+const CHAT_BELL_KEY = "7n.chat.bell";
+const CHAT_STAMPS_KEY = "7n.chat.stamps";
+const CHAT_BLOCKED_KEY = "7n.chat.blocked";
+
+/** human label for a message's day — Today / Yesterday / "Sat, Nov 29" */
+function chatDayLabel(ts: number): string {
+  const d = new Date(ts);
+  const today = new Date();
+  const yesterday = new Date();
+  yesterday.setDate(today.getDate() - 1);
+  if (d.toDateString() === today.toDateString()) return "Today";
+  if (d.toDateString() === yesterday.toDateString()) return "Yesterday";
+  return d.toLocaleDateString(undefined, { weekday: "short", month: "short", day: "numeric" });
+}
+
+/** compact clock stamp — "14:05" in the viewer's locale */
+function chatTime(ts: number): string {
+  return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
 
 function GlobalChatDock({ name, placement }: { name: string; placement: "rail" | "dock" }) {
   const [chat, setChat] = useState<ChatMsg[]>([]);
@@ -126,6 +166,18 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const meRef = useRef(name);
   const sysIdRef = useRef(1);
+  /* 📜 load-earlier pagination + ⚙️ prefs mirrored into refs so the socket
+   * handlers always read fresh values without re-binding the socket */
+  const [loadingOlder, setLoadingOlder] = useState(false);
+  const [noMoreOlder, setNoMoreOlder] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [bellOn, setBellOn] = useState(true);
+  const [stamps, setStamps] = useState(false);
+  const [blocked, setBlocked] = useState<string[]>([]);
+  const bellRef = useRef(true);
+  const blockedRef = useRef<string[]>([]);
+  /* scroll offset saved before a history prepend — restored after render */
+  const prependRestoreRef = useRef<number | null>(null);
 
   const pushNote = (text: string, kind: "block" | "mute" | "ban") => {
     setSysNotes((s) => [...s.slice(-4), { id: sysIdRef.current++, text, kind }]);
@@ -133,6 +185,69 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
 
   /* keep the sender identity fresh for the unseen-badge check */
   useEffect(() => { meRef.current = name || "Guest"; }, [name]);
+
+  /* restore the persisted chat prefs once (bell / timestamps / block list) */
+  useEffect(() => {
+    setBellOn(lsGet(CHAT_BELL_KEY) !== "0");
+    setStamps(lsGet(CHAT_STAMPS_KEY) === "1");
+    try {
+      const list = JSON.parse(lsGet(CHAT_BLOCKED_KEY) ?? "[]") as unknown;
+      if (Array.isArray(list)) setBlocked(list.filter((n): n is string => typeof n === "string"));
+    } catch { /* corrupt value — start clean */ }
+  }, []);
+  useEffect(() => { bellRef.current = bellOn; }, [bellOn]);
+  useEffect(() => { blockedRef.current = blocked; }, [blocked]);
+
+  /* ⚙️ settings actions — persisted, mirrored, audible */
+  const toggleBell = () => {
+    const next = !bellOn;
+    setBellOn(next);
+    lsSet(CHAT_BELL_KEY, next ? "1" : "0");
+    if (next) sfx.ding(); // let the player hear what they just switched on
+  };
+  const toggleStamps = () => {
+    const next = !stamps;
+    setStamps(next);
+    lsSet(CHAT_STAMPS_KEY, next ? "1" : "0");
+    sfx.click();
+  };
+  const blockUser = (who: string) => {
+    if (!who || who === "NightLine" || blockedRef.current.includes(who)) return;
+    const next = [...blockedRef.current, who];
+    setBlocked(next);
+    lsSet(CHAT_BLOCKED_KEY, JSON.stringify(next));
+    setChat((c) => c.filter((m) => m.name !== who)); // vanish instantly
+    pushNote(`You blocked ${who} — their messages are hidden. Unblock in chat settings (gear).`, "block");
+  };
+  const unblockUser = (who: string) => {
+    setBlocked(blockedRef.current.filter((n) => n !== who));
+    lsSet(CHAT_BLOCKED_KEY, JSON.stringify(blockedRef.current.filter((n) => n !== who)));
+    sfx.click();
+  };
+
+  /* 📜 page another 150-line batch out of the 7-day archive (server acks),
+   * preserving the scroll position so the view doesn't jump */
+  const loadOlder = () => {
+    const socket = socketRef.current;
+    if (!socket?.connected || loadingOlder || chat.length === 0) return;
+    setLoadingOlder(true);
+    prependRestoreRef.current = scrollRef.current?.scrollHeight ?? null;
+    socket.emit(
+      "chat:older",
+      { before: chat[0]?.ts ?? Date.now() },
+      (res: { ok?: boolean; messages?: ChatMsg[]; hasMore?: boolean }) => {
+        setLoadingOlder(false);
+        const batch = (res?.messages ?? []).filter((m) => !blockedRef.current.includes(m.name));
+        if (batch.length === 0) {
+          setNoMoreOlder(true);
+          prependRestoreRef.current = null;
+          return;
+        }
+        setChat((c) => [...batch, ...c].slice(-CHAT_VIEW_CAP));
+        if (!res?.hasMore || batch.length < CHAT_OLDER_BATCH) setNoMoreOlder(true);
+      },
+    );
+  };
 
   /* one socket per lobby session — server keeps history + relays everything */
   useEffect(() => {
@@ -148,17 +263,22 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
     socket.on("connect", () => setConnected(true));
     socket.on("disconnect", () => setConnected(false));
 
-    /* late joiner catch-up — stored history arrives pre-seen, no badge ping */
+    /* late joiner catch-up — stored history arrives pre-seen, no badge ping;
+     * blocked souls are filtered out of the replay too */
     socket.on("chat:history", (msgs: ChatMsg[]) => {
-      setChat(msgs.slice(-CHAT_VIEW_CAP));
+      setChat(msgs.filter((m) => !blockedRef.current.includes(m.name)).slice(-CHAT_VIEW_CAP));
       setUnread(0);
     });
 
     socket.on("chat:message", (m: ChatMsg) => {
+      /* ⛔ blocked souls are invisible — their lines never render, never ring */
+      if (blockedRef.current.includes(m.name)) return;
       setChat((c) => [...c.slice(-(CHAT_VIEW_CAP - 1)), m]);
-      /* unseen only while the panel is closed and it's not our own echo */
-      if (!openRef.current && m.name !== meRef.current) {
-        setUnread((u) => Math.min(99, u + 1));
+      if (m.name !== meRef.current) {
+        /* 🔔 incoming-message bell — every new line from another soul */
+        if (bellRef.current) sfx.ding();
+        /* unseen only while the panel is closed (own echo never pings) */
+        if (!openRef.current) setUnread((u) => Math.min(99, u + 1));
       }
     });
 
@@ -195,9 +315,17 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
     return () => clearInterval(t);
   }, [muted]);
 
-  /* newest message stays in view while the panel is open */
+  /* keep the newest message in view while the panel is open — but after a
+   * history prepend, restore the saved offset instead of jumping to bottom */
   useEffect(() => {
-    if (open && scrollRef.current) scrollRef.current.scrollTop = scrollRef.current.scrollHeight;
+    const el = scrollRef.current;
+    if (!el || !open) return;
+    if (prependRestoreRef.current !== null) {
+      el.scrollTop = el.scrollHeight - prependRestoreRef.current;
+      prependRestoreRef.current = null;
+    } else {
+      el.scrollTop = el.scrollHeight;
+    }
   }, [chat, open]);
 
   const toggle = () => {
@@ -277,7 +405,7 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
           transition={{ duration: 0.15 }}
           className={panelPos}
         >
-          <Panel>
+          <Panel className="relative">
             <Strip
               right={
                 <span className="flex items-center gap-2">
@@ -293,6 +421,18 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
                     />
                     {connected ? online : "…"}
                   </span>
+                  {/* ⚙️ chat settings — bell / timestamps / blocked souls / clear */}
+                  <button
+                    onClick={() => { sfx.click(); setShowSettings((v) => !v); }}
+                    aria-label="Chat settings"
+                    aria-expanded={showSettings}
+                    title="Chat settings"
+                    className={`rounded p-0.5 transition-colors hover:bg-black/25 ${
+                      showSettings ? "bg-black/35 text-white" : "text-white/85 hover:text-white"
+                    }`}
+                  >
+                    <Settings size={13} />
+                  </button>
                   <button
                     onClick={toggle}
                     aria-label="Close global chat"
@@ -305,21 +445,162 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
             >
               Global chat
             </Strip>
+
+            {/* ⚙️ settings popover — floats over the message list */}
+            {showSettings && (
+              <div
+                role="dialog"
+                aria-label="Chat settings"
+                className="absolute right-2 top-9 z-50 w-[13.5rem] rounded-md border border-white/15 bg-slate-950/95 p-2 shadow-2xl backdrop-blur"
+              >
+                <div className="mb-1 flex items-center justify-between">
+                  <span className="text-[9px] font-black uppercase tracking-[0.2em] text-orange-300/90">Chat settings</span>
+                  <button
+                    onClick={() => { sfx.click(); setShowSettings(false); }}
+                    aria-label="Close chat settings"
+                    className="rounded p-0.5 text-white/60 hover:bg-white/10 hover:text-white"
+                  >
+                    <X size={11} />
+                  </button>
+                </div>
+
+                {/* bell toggle */}
+                <div className="flex items-center justify-between rounded bg-white/5 px-1.5 py-1">
+                  <span className="flex items-center gap-1.5 text-[10px] font-black text-white/75">
+                    {bellOn ? <Bell size={12} className="text-orange-300" /> : <BellOff size={12} className="text-white/40" />}
+                    Message bell
+                  </span>
+                  <button
+                    onClick={toggleBell}
+                    role="switch"
+                    aria-checked={bellOn}
+                    aria-label="Toggle message bell"
+                    className={`rounded-full px-2 py-0.5 text-[9px] font-black uppercase transition-colors ${
+                      bellOn ? "bg-orange-600 text-white" : "bg-white/10 text-white/50"
+                    }`}
+                  >
+                    {bellOn ? "On" : "Off"}
+                  </button>
+                </div>
+
+                {/* timestamps toggle */}
+                <div className="mt-1 flex items-center justify-between rounded bg-white/5 px-1.5 py-1">
+                  <span className="flex items-center gap-1.5 text-[10px] font-black text-white/75">
+                    <Clock size={12} className={stamps ? "text-orange-300" : "text-white/40"} />
+                    Timestamps
+                  </span>
+                  <button
+                    onClick={toggleStamps}
+                    role="switch"
+                    aria-checked={stamps}
+                    aria-label="Toggle message timestamps"
+                    className={`rounded-full px-2 py-0.5 text-[9px] font-black uppercase transition-colors ${
+                      stamps ? "bg-orange-600 text-white" : "bg-white/10 text-white/50"
+                    }`}
+                  >
+                    {stamps ? "On" : "Off"}
+                  </button>
+                </div>
+
+                {/* blocked souls — unblock one-tap */}
+                <div className="mt-1.5 border-t border-white/10 pt-1.5">
+                  <div className="px-0.5 text-[9px] font-black uppercase tracking-wider text-white/45">
+                    Blocked souls ({blocked.length})
+                  </div>
+                  {blocked.length === 0 ? (
+                    <p className="px-0.5 py-1 text-[10px] font-bold leading-snug text-white/35">
+                      Nobody blocked — tap the user-x on a message to silence a soul.
+                    </p>
+                  ) : (
+                    <div className="lobby-scroll mt-1 max-h-20 space-y-1 overflow-y-auto">
+                      {blocked.map((b) => (
+                        <div key={b} className="flex items-center justify-between gap-1 rounded bg-white/5 px-1.5 py-1">
+                          <span className="truncate text-[10px] font-bold text-white/70">{b}</span>
+                          <button
+                            onClick={() => unblockUser(b)}
+                            aria-label={`Unblock ${b}`}
+                            className="shrink-0 rounded px-1 py-0.5 text-[9px] font-black uppercase text-orange-300 transition-colors hover:bg-white/10 hover:text-orange-200"
+                          >
+                            Unblock
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </div>
+
+                {/* clear the local panel view */}
+                <button
+                  onClick={() => { setChat([]); setSysNotes([]); setShowSettings(false); sfx.click(); }}
+                  className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded bg-white/5 py-1.5 text-[10px] font-black uppercase text-white/60 transition-colors hover:bg-white/10 hover:text-white"
+                >
+                  <Eraser size={12} /> Clear panel
+                </button>
+              </div>
+            )}
+
             <div ref={scrollRef} aria-live="polite" className="lobby-scroll max-h-56 min-h-[3.5rem] space-y-1.5 overflow-y-auto p-2.5 lg:max-h-80">
+              {/* 📜 page back through the 7-day archive */}
+              {!noMoreOlder ? (
+                <div className="pb-1 pt-0.5 text-center">
+                  <button
+                    onClick={loadOlder}
+                    disabled={!connected || loadingOlder || chat.length === 0}
+                    className="rounded bg-white/5 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-white/55 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-40"
+                  >
+                    {loadingOlder ? "Digging through the week…" : "Load earlier messages"}
+                  </button>
+                </div>
+              ) : chat.length > 0 ? (
+                <p className="pb-1 pt-0.5 text-center text-[9px] font-black uppercase tracking-[0.25em] text-white/25">
+                  — the week starts here —
+                </p>
+              ) : null}
               {chat.length === 0 && sysNotes.length === 0 ? (
                 <p className="px-1 py-2 text-center text-[11px] font-bold text-white/40">
                   {connected ? "Say hello to the night…" : "Lighting the relay…"}
                 </p>
               ) : (
                 <>
-                  {chat.map((m) => {
+                  {chat.map((m, i) => {
                     const mine = m.name === (name || "Guest");
+                    const newDay = i === 0 || new Date(m.ts).toDateString() !== new Date(chat[i - 1].ts).toDateString();
+                    const blockable = !mine && m.name !== "NightLine";
                     return (
-                      <div key={m.id} className="rounded border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] font-bold leading-snug text-white/80">
-                        <span className={m.name === "NightLine" ? "text-teal-300/90" : mine ? "text-yellow-300/90" : "text-orange-200/90"}>
-                          {m.name}:
-                        </span>{" "}
-                        {m.msg}
+                      <div key={m.id}>
+                        {/* 📜 day divider — makes previous days readable at a glance */}
+                        {newDay && (
+                          <div className="my-1 flex items-center gap-1.5" aria-hidden>
+                            <span className="h-px flex-1 bg-white/10" />
+                            <span className="text-[8px] font-black uppercase tracking-[0.2em] text-white/30">
+                              {chatDayLabel(m.ts)}
+                            </span>
+                            <span className="h-px flex-1 bg-white/10" />
+                          </div>
+                        )}
+                        <div className="group relative rounded border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] font-bold leading-snug text-white/80">
+                          <span className={m.name === "NightLine" ? "text-teal-300/90" : mine ? "text-yellow-300/90" : "text-orange-200/90"}>
+                            {m.name}:
+                          </span>{" "}
+                          {m.msg}
+                          {stamps && (
+                            <span className="ml-1 text-[9px] font-bold text-white/30" aria-hidden>
+                              {chatTime(m.ts)}
+                            </span>
+                          )}
+                          {/* ⛔ quick-block — subtle user-x on every foreign message
+                              (always visible so touch screens can reach it too) */}
+                          {blockable && (
+                            <button
+                              onClick={() => { sfx.click(); blockUser(m.name); }}
+                              title={`Block ${m.name} — hide their messages`}
+                              aria-label={`Block ${m.name}`}
+                              className="absolute right-0.5 top-0.5 rounded p-0.5 text-white/30 transition-colors hover:bg-rose-500/20 hover:text-rose-300 hover:opacity-100"
+                            >
+                              <UserX size={11} />
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })}
@@ -687,7 +968,7 @@ export function Landing({ onQuickPlay }: { onQuickPlay?: () => void }) {
       </header>
 
       {/* ================= main: left rail + center stage ================= */}
-      <main className="lobby-scroll relative z-10 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2 py-3 pb-2 sm:px-3 lg:flex-row lg:overflow-hidden">
+      <main className="lobby-scroll relative z-0 flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto px-2 py-3 pb-2 sm:px-3 lg:z-40 lg:flex-row lg:overflow-hidden">
         {/* -------- left rail: Season / Suggested / Daily full-page links -------- */}
         <aside className="order-2 w-full shrink-0 lg:order-1 lg:w-14">
           <div role="tablist" aria-label="Lobby pages" className="flex flex-row gap-1.5 lg:mt-8 lg:flex-col">
