@@ -51,6 +51,13 @@ export interface SeasonPalette {
   fogNight: number;
   sunDay: number;
   hemiDay: number;
+  /** horizon band + fog tint at dusk — the warm band under the darkening
+   *  zenith (defaults to skyDusk) */
+  fogDusk?: number;
+  /** warm sun tint at dusk (defaults to sunDay) */
+  sunDusk?: number;
+  /** moonlight sun colour at night (defaults to sunDay) */
+  sunNight?: number;
   /** UI + lamp glow + kit prop accent */
   accent: number;
   /** snow caps on roofs & trees */
@@ -83,8 +90,13 @@ export const SEASONS: SeasonDef[] = [
       ground: 0xeef2f6, ground2: 0xe0e9f0, dirt: 0xa8bcc8, road: 0xb8c8d4, roadLine: 0xe8f0f6,
       plaza: 0xd4e2ec, wall: [0x8a4a2a, 0xb5533c, 0x7c6f5d, 0x4a6741], roof: [0xb03a2e, 0x7b3f2e, 0x3f5e44, 0x54636e],
       trim: 0xf0e2c0, trunk: 0x5d4632, crown: 0x2e6b45, crown2: 0x3a7d52, water: 0x9cc8e0,
-      skyDay: 0xa8cce8, skyDusk: 0xf0a35e, skyNight: 0x0a1228, fogDay: 0xd0e0ec, fogNight: 0x0a1122,
-      sunDay: 0xfff2dd, hemiDay: 0xcfe4f2, accent: 0xe4572e, snow: true,
+      // ☀️🌙 the kit editor's own relight presets (polyfork day / sunset /
+      // night): crisp blue day, deep blue-violet zenith under a warm orange
+      // horizon band at sunset, near-black navy night under a blue moon
+      skyDay: 0x5aa9f0, skyDusk: 0x2c3f7a, skyNight: 0x070c1a,
+      fogDay: 0xdcecf8, fogNight: 0x121a2e, fogDusk: 0xf7a86a,
+      sunDay: 0xfff4e2, sunDusk: 0xffb46a, sunNight: 0x9dc0ff,
+      hemiDay: 0xcfe4f2, accent: 0xe4572e, snow: true,
     }),
     foliage: ["pine", "oak"],
     poiNames: ["Workshop Plaza", "Gingerbread Lane", "Candy Cane Corner", "Ice Rink", "Toy Market", "Pine Hollow", "Snowman Field", "Reindeer Stables", "Fir Camp", "Cocoa Row", "Crystal Pines", "Sleigh Yard", "Nutcracker Keep", "Mistletoe Mill", "Frost Fair", "Tinsel Town", "Toy Workshop"],

@@ -17,6 +17,7 @@ import { nightFactor } from "@/lib/game/sim";
 import { registerCullRoot, resetCullRoots, tickStaticCull } from "@/lib/game/staticCull";
 import { enableGlbCulling } from "@/lib/game/glbCull";
 import { preloadSeasonModels, seasonModelSize, spawnSeasonModel } from "@/lib/game/seasonModels";
+import { SEASON_ASSETS, type SeasonAssetDef } from "@/lib/game/seasonAssets";
 import { isKitType, kitWheelR, makeKitCar } from "@/lib/game/cars/kit";
 import { buildMountainGeometry, clearPeaks, HILL_COLS, ROCK_COLS, type Peak } from "@/lib/game/mountainShapes";
 import { mulberry32, range } from "@/lib/game/rng";
@@ -38,28 +39,42 @@ function SeasonEnv({ clockRef, pal }: { clockRef: React.MutableRefObject<number>
   const fog = useMemo(() => new THREE.Fog(pal.skyDay, 160, 1500), [pal]);
   const DAY = useMemo(() => new THREE.Color(pal.skyDay), [pal]);
   const DUSK = useMemo(() => new THREE.Color(pal.skyDusk), [pal]);
+  // the dusk split — polyfork's relight: the ZENITH goes deep blue-violet while
+  // the horizon band burns warm orange; two different colours, not one tint
+  const DUSK_HOR = useMemo(() => new THREE.Color(pal.fogDusk ?? pal.skyDusk), [pal]);
   const NIGHT = useMemo(() => new THREE.Color(pal.skyNight), [pal]);
   const FOG_DAY = useMemo(() => new THREE.Color(pal.fogDay), [pal]);
   const FOG_NIGHT = useMemo(() => new THREE.Color(pal.fogNight), [pal]);
+  const SUN_DAY = useMemo(() => new THREE.Color(pal.sunDay), [pal]);
+  const SUN_DUSK = useMemo(() => new THREE.Color(pal.sunDusk ?? pal.sunDay), [pal]);
+  const SUN_NIGHT = useMemo(() => new THREE.Color(pal.sunNight ?? pal.sunDay), [pal]);
   const PI2 = Math.PI * 2;
   useFrame(() => {
     const clock = clockRef.current;
     const n = nightFactor(clock);
     const h = Math.sin(PI2 * (clock - 0.25));
-    const dk = Math.max(0, 1 - Math.abs(h) * 5);
+    // wide dusk band (polyfork's relight holds a real sunset phase, not a snap):
+    // |h| < 0.3125 ≈ 10% of the rotation each for dawn & dusk glow
+    const dk = Math.max(0, 1 - Math.abs(h) * 3.2);
     sky.copy(DAY).lerp(NIGHT, n);
     if (dk > 0) sky.lerp(DUSK, dk * 0.6);
     scene.background = sky;
-    // the horizon band stays a touch warmer/brighter than the zenith — real
-    // skies read by their horizon, not their overhead color
-    horizon.copy(sky).lerp(dk > 0 ? DUSK : FOG_DAY, 0.42 + dk * 0.2).lerp(FOG_NIGHT, n * 0.35);
+    // the horizon band reads by its horizon, not its overhead color. The band
+    // first takes the day-pale / dusk-orange tint, then SINKS toward the navy
+    // night fog — but the dusk band holds the ember glow while the zenith
+    // darkens (real sunsets: the horizon stays lit long after the blue goes).
+    horizon.copy(sky).lerp(dk > 0 ? DUSK_HOR : FOG_DAY, 0.42 + dk * 0.45).lerp(FOG_NIGHT, n * (1 - dk * 0.6));
     fog.color.copy(horizon);
     // the big map breathes: day fog opens past the capital skyline, night
     // closes to a claustrophobic pocket just like the town island
     fog.far = n > 0.5 ? 300 : 1500;
     scene.fog = fog;
     hemi.current.intensity = 0.34 + 0.5 * (1 - n);
-    sun.current.intensity = 0.2 + 0.95 * (1 - n);
+    // ☀️→🌙 the sun warms to amber as it sets, then the MOON takes the shift:
+    // cold blue light at night (the kit editor's night preset), brighter than
+    // the old flat 0.2 so the snowfield reads under starlight
+    sun.current.color.copy(SUN_DAY).lerp(SUN_DUSK, dk).lerp(SUN_NIGHT, n);
+    sun.current.intensity = 0.2 + 0.95 * (1 - n) + n * 0.35;
     sun.current.position.set(Math.cos(PI2 * (clock - 0.25)) * 400, Math.max(30, h * 300), 120);
   });
   return (
@@ -732,6 +747,68 @@ function SeasonRocks({ world, engine }: { world: SeasonWorld; engine: GameEngine
   );
 }
 
+/* ---------------- 🎄 the village lights up after dark ----------------
+ * The kit's hung dressing (icicle runs, string lights, window candles),
+ * garland lamp posts and lit yard pieces carry warm additive glows that
+ * fade in with nightfall — the editor's night preset look, where the whole
+ * village twinkles under the moon. Fog stays ON: the night fog colour is
+ * near-black, so additive glows fade into darkness with distance for free. */
+function SeasonDressingGlows({ world, clockRef }: { world: SeasonWorld; clockRef: React.MutableRefObject<number> }) {
+  const LIT = /icicle|string light|candle|lamp|wreath|reindeer|inflatable|stocking/i;
+  const tex = useMemo(() => {
+    const c = document.createElement("canvas");
+    c.width = c.height = 64;
+    const g = c.getContext("2d")!;
+    const grad = g.createRadialGradient(32, 32, 2, 32, 32, 32);
+    grad.addColorStop(0, "rgba(255,214,150,0.95)");
+    grad.addColorStop(0.4, "rgba(255,190,110,0.38)");
+    grad.addColorStop(1, "rgba(255,170,80,0)");
+    g.fillStyle = grad;
+    g.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(c);
+  }, []);
+  const spots = useMemo(() => {
+    const out: { x: number; y: number; z: number; s: number; ph: number }[] = [];
+    for (const g of world.glb) {
+      if (!LIT.test(g.name)) continue;
+      out.push({ x: g.x, y: g.h + (g.dy ?? 0) + 0.45, z: g.z, s: /lamp/i.test(g.name) ? 2.6 : 1.8, ph: (g.x * 7.3 + g.z * 3.1) % (Math.PI * 2) });
+      if (out.length >= 140) break;
+    }
+    return out;
+  }, [world]);
+  const sprs = useRef<THREE.Sprite[]>([]);
+  useFrame((state) => {
+    const n = nightFactor(clockRef.current);
+    // day: all glows hidden (zero draw cost) — night: only the ones near the
+    // camera render; a distant glow is sub-pixel anyway, and keeping the
+    // concurrent additive quads low keeps software-GL fill rate sane
+    const cam = state.camera.position;
+    const t = state.clock.elapsedTime;
+    sprs.current.forEach((s, i) => {
+      if (!s) return;
+      const sp = spots[i];
+      const near = n > 0.02 && Math.abs(sp.x - cam.x) + Math.abs(sp.z - cam.z) < 90;
+      s.visible = near;
+      if (!near) return;
+      const tw = 0.78 + 0.22 * Math.sin(t * (1.1 + (i % 5) * 0.23) + sp.ph);
+      (s.material as THREE.SpriteMaterial).opacity = n * 0.8 * tw;
+    });
+  });
+  return (
+    <group>
+      {spots.map((s, i) => (
+        <sprite
+          key={i} ref={(o) => { if (o) sprs.current[i] = o; }}
+          position={[s.x, s.y, s.z]} scale={[s.s, s.s, 1]}
+          visible={false} renderOrder={4}
+        >
+          <spriteMaterial map={tex} transparent depthWrite={false} blending={THREE.AdditiveBlending} opacity={0} />
+        </sprite>
+      ))}
+    </group>
+  );
+}
+
 function SeasonLamps({ world, clockRef }: { world: SeasonWorld; clockRef: React.MutableRefObject<number> }) {
   const pal = world.def.pal;
   const headMat = useRef<THREE.MeshBasicMaterial>(null!);
@@ -1070,19 +1147,28 @@ function SeasonGlbs({ world }: { world: SeasonWorld }) {
       setSpawned(next);
     }
   });
-  const TARGET_H: Record<string, number> = { building: 7.5, landmark: 11.5, tree: 5.2, prop: 1.9 };
+  const TARGET_H: Record<string, number> = { building: 7.5, landmark: 11.5, tree: 5.2, prop: 1.9, gate: 6, vehicle: 2.6 };
+  // 📐 per-asset metrics — kits that ship measured heights (th) keep their
+  // AUTHORED proportions (the 17 m workshop towers over 3 m stalls exactly
+  // like the kit composition); other seasons fall back to role defaults
+  const METRIC = useMemo(() => {
+    const m = new Map<string, SeasonAssetDef>();
+    for (const a of SEASON_ASSETS[seasonId] ?? []) m.set(a.file, a);
+    return m;
+  }, [seasonId]);
   return (
     <group>
       {world.glb.map((g, i) => {
         if (!spawned.has(i)) return null;
         const size = seasonModelSize(seasonId, g.file);
         const ready = size.y > 1.01;
-        const scale = ready ? TARGET_H[g.role] / Math.max(1, size.y) : 0.001;
+        const th = METRIC.get(g.file)?.th ?? TARGET_H[g.role] ?? 1.9;
+        const scale = ready ? th / Math.max(1, size.y) : 0.001;
         const obj = ready ? spawnSeasonModel(seasonId, g.file) : null;
         if (!obj) return null;
         enableGlbCulling(obj);
         return (
-          <primitive key={i} object={obj} position={[g.x, g.h, g.z]} rotation-y={g.rot} scale={scale} />
+          <primitive key={i} object={obj} position={[g.x, g.h + (g.dy ?? 0), g.z]} rotation-y={g.rot} scale={scale} />
         );
       })}
     </group>
@@ -1254,6 +1340,7 @@ export function SeasonWorldView({ clockRef, engine }: { clockRef: React.MutableR
         <SeasonGlbs world={world} />
         <SeasonRocks world={world} engine={engine} />
         <SeasonLamps world={world} clockRef={clockRef} />
+        <SeasonDressingGlows world={world} clockRef={clockRef} />
         <SeasonFields world={world} />
         <SeasonFlowers world={world} />
         <SeasonCamps world={world} clockRef={clockRef} />

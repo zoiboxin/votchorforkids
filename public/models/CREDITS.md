@@ -293,3 +293,57 @@ The per-asset manifest with roles lives in `src/lib/game/seasonAssets.ts`.
 
 Source: https://polyfork.dev — © Polyfork contributors, CC BY 4.0
 (https://creativecommons.org/licenses/by/4.0/)
+
+
+<!-- Season 1 · Christmas Village kit (polyfork.dev/kit/christmas-village-fbc27a) -->
+| `a-frame-cut-tree-7bb743.glb` | A-Frame Cut Tree Rack (Christmas Village kit) | 742 |
+| `big-wrapped-present-57b639.glb` | Big Wrapped Present (Christmas Village kit) | 848 |
+| `candy-cane-arch-c17ce3.glb` | Candy Cane Arch (Christmas Village kit) | 928 |
+| `candy-cane-path-markers-2310e4.glb` | Candy Cane Path Markers (Christmas Village kit) | 736 |
+| `candy-shop-39a917.glb` | Candy Shop (Christmas Village kit) | 1,873 |
+| `christmas-lights-shop-62612d.glb` | Christmas Lights Shop (Christmas Village kit) | 2,462 |
+| `christmas-market-stall-e0ebe9.glb` | Christmas Market Stall (Christmas Village kit) | 2,937 |
+| `christmas-village-terrain-662c58.glb` | Christmas Village Terrain (Christmas Village kit) | 25,328 |
+| `christmas-yard-inflatable-0a0c4e.glb` | Christmas Yard Inflatable (Christmas Village kit) | 1,809 |
+| `cut-fir-in-a-21d18a.glb` | Cut Fir in a Bucket (Christmas Village kit) | 744 |
+| `elf-toy-workbench-e3455d.glb` | Elf Toy Workbench (Christmas Village kit) | 936 |
+| `elf-workyard-shelter-3f589e.glb` | Elf Workyard Shelter (Christmas Village kit) | 2,069 |
+| `elf-wrapping-table-96c704.glb` | Elf Wrapping Table (Christmas Village kit) | 814 |
+| `evergreen-door-wreath-b126aa.glb` | Evergreen Door Wreath (Christmas Village kit) | 770 |
+| `front-yard-fir-tree-0a278d.glb` | Front-Yard Fir Tree (Christmas Village kit) | 896 |
+| `garland-lamp-post-af02f0.glb` | Garland Lamp Post (Christmas Village kit) | 796 |
+| `giant-lawn-ornament-ball-a92ef6.glb` | Giant Lawn Ornament Ball (Christmas Village kit) | 732 |
+| `gingerbread-house-8b9049.glb` | Gingerbread House (Christmas Village kit) | 889 |
+| `hot-cocoa-stand-884f36.glb` | Hot Cocoa Stand (Christmas Village kit) | 2,012 |
+| `hung-stocking-set-6191aa.glb` | Hung Stocking Set (Christmas Village kit) | 1,222 |
+| `ice-rink-tile-aceb6a.glb` | Ice Rink Tile (Christmas Village kit) | 620 |
+| `icicle-light-run-70458b.glb` | Icicle Light Run (Christmas Village kit) | 680 |
+| `kids-snow-fort-c31153.glb` | Kids Snow Fort (Christmas Village kit) | 803 |
+| `letters-to-santa-mailbox-f223e5.glb` | Letters-to-Santa Mailbox (Christmas Village kit) | 648 |
+| `light-up-wireframe-reindeer-8627df.glb` | Light-Up Wireframe Reindeer (Christmas Village kit) | 920 |
+| `municipal-snowplough-truck-ab4ef7.glb` | Municipal Snowplough Truck (Christmas Village kit) | 2,579 |
+| `netted-tree-bundle-1bd759.glb` | Netted Tree Bundle (Christmas Village kit) | 598 |
+| `north-pole-lane-tile-f60767.glb` | North Pole Lane Tile (Christmas Village kit) | 636 |
+| `north-pole-sign-post-a91f4d.glb` | North Pole Sign Post (Christmas Village kit) | 808 |
+| `north-pole-treat-table-91a6e4.glb` | North Pole Treat Table (Christmas Village kit) | 730 |
+| `ornament-shop-de2663.glb` | Ornament Shop (Christmas Village kit) | 1,719 |
+| `pair-of-ice-skates-963142.glb` | Pair of Ice Skates (Christmas Village kit) | 704 |
+| `ploughed-snowbank-run-5d60bd.glb` | Ploughed Snowbank Run (Christmas Village kit) | 698 |
+| `porch-rail-garland-run-e2ba7e.glb` | Porch Rail Garland Run (Christmas Village kit) | 960 |
+| `reindeer-stable-ea3fc0.glb` | Reindeer Stable (Christmas Village kit) | 2,430 |
+| `rink-board-run-59a111.glb` | Rink Board Run (Christmas Village kit) | 526 |
+| `roofline-string-light-run-fa1160.glb` | Roofline String Light Run (Christmas Village kit) | 732 |
+| `sack-of-toys-c53e9e.glb` | Sack of Toys (Christmas Village kit) | 849 |
+| `santa-s-sleigh-f1a047.glb` | Santa's Sleigh (Christmas Village kit) | 2,858 |
+| `santa-s-workshop-58f43b.glb` | Santa's Workshop (Christmas Village kit) | 3,078 |
+| `snow-shovel-4196ff.glb` | Snow Shovel (Christmas Village kit) | 546 |
+| `snowball-pile-af4655.glb` | Snowball Pile (Christmas Village kit) | 630 |
+| `snowman-18c02d.glb` | Snowman (Christmas Village kit) | 727 |
+| `toy-shelf-3b4390.glb` | Toy Shelf (Christmas Village kit) | 1,437 |
+| `tree-lot-stand-89557d.glb` | Tree Lot Stand (Christmas Village kit) | 887 |
+| `tree-netting-baler-353d66.glb` | Tree Netting Baler (Christmas Village kit) | 778 |
+| `two-seat-toboggan-09392b.glb` | Two-Seat Toboggan (Christmas Village kit) | 2,940 |
+| `village-christmas-tree-54277a.glb` | Village Christmas Tree (Christmas Village kit) | 1,816 |
+| `window-candle-0215a6.glb` | Window Candle (Christmas Village kit) | 591 |
+| `wooden-runner-sled-30bcc1.glb` | Wooden Runner Sled (Christmas Village kit) | 2,067 |
+| `wrapped-present-pile-b2ddd9.glb` | Wrapped Present Pile (Christmas Village kit) | 788 |

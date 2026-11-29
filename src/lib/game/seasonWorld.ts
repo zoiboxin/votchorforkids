@@ -18,7 +18,7 @@ import { mulberry32, range } from "./rng";
 import { SEASON_ZONE_RADII, type MapInfo } from "./mapInfo";
 import { CAR_ROOF_TOP, VEHICLE_AXLE, VEHICLE_AXLE_R, type Zone } from "./constants";
 import { SEASON_BY_ID, type SeasonDef } from "./seasons";
-import { SEASON_ASSETS } from "./seasonAssets";
+import { SEASON_ASSETS, type SeasonAssetDef } from "./seasonAssets";
 
 export interface SeasonPoi {
   name: string;
@@ -46,8 +46,14 @@ export const roadProfileH = (seg: RoadSeg, t: number): number =>
     ? seg.h1 + (seg.h2 - seg.h1) * t
     : seg.h;
 
-/** one vendored kit piece placed in the world — the renderer spawns clones */
-export interface GlbPlace { file: string; name: string; role: "building" | "landmark" | "tree" | "prop"; x: number; z: number; rot: number; s: number; h: number }
+/** one vendored kit piece placed in the world — the renderer spawns clones.
+ *  `dy` lifts hung dressing (light runs, wreaths, stockings) off the ground. */
+export interface GlbPlace {
+  file: string; name: string;
+  role: "building" | "landmark" | "tree" | "prop" | "gate" | "vehicle";
+  x: number; z: number; rot: number; s: number; h: number;
+  dy?: number;
+}
 
 export interface SeasonWorld extends World {
   map: MapInfo;
@@ -166,11 +172,15 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
   const K = KM / 4;
   const WALL_R = 2000 * K;
 
-  /* ---- POI layout: capital + 3 rings of named settlements ---- */
+  /* ---- POI layout: capital + 3 rings of named settlements ----
+   * Footprints tighten on small arenas (PR = clamp(K, 0.62, 1)): S1's 2×2 km
+   * map keeps village-SIZED villages — a capital plaza that spans a 260 m
+   * circle reads as an empty field, not a town. */
+  const PR = Math.max(0.62, Math.min(1, K));
   const names = def.poiNames;
   const pois: SeasonPoi[] = [];
   const pushPoi = (name: string, x: number, z: number, r: number, type: SeasonPoi["type"]) =>
-    pois.push({ name, x, z, r, h: 0, type }); // h filled after terrain exists
+    pois.push({ name, x, z, r: r * PR, h: 0, type }); // h filled after terrain exists
   pushPoi(names[0] ?? "Capital", 0, 0, 130, "capital");
   const ringA: [number, SeasonPoi["type"], number][] = [
     [520, "town", 62], [520 + 90, "town", 58], [520 + 180, "town", 60], [520 + 270, "town", 56],
@@ -282,106 +292,303 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
   };
 
   /**
-   * a cluster of kit buildings + procedural filler around a POI centre.
-   * Dressed to read like a REAL village (the kit-preview look): centrepiece
-   * landmark on the plaza, a second landmark framing it, kit homes huddled
-   * close, a market-stall row facing the square, garland lamps, and a gate
-   * arch over the road in.
+   * a cluster of kit buildings + procedural filler around a POI centre —
+   * arranged like the KIT COMPOSITION (the polyfork editor scene the kit
+   * was photographed in): the iconic centrepiece dead centre, the big anchor
+   * building right behind it, kit shops huddled close FACING the square, a
+   * dressed market row ringing the centrepiece, garland lamps, hung light
+   * runs on every shop and stall front, yard dressing filling the garden
+   * band, gate arches over the avenues and a DENSE pine ring closing the
+   * skyline — the plaza never reads as an empty field.
    */
   const buildPoi = (p: SeasonPoi) => {
-    const n = p.type === "capital" ? 26 : p.type === "town" ? 12 : p.type === "farm" ? 5 : 7;
+    const cap = p.type === "capital";
+    const n = cap ? 26 : p.type === "town" ? 12 : p.type === "farm" ? 5 : 7;
     const kitB = assets.filter((a) => a.role === "building");
     const kitL = assets.filter((a) => a.role === "landmark");
     const kitP = assets.filter((a) => a.role === "prop");
     const kitT = assets.filter((a) => a.role === "tree");
-    // themed prop families for the structured plaza dressing
-    const stallLike = kitP.filter((a) => /stall|stand|market|cart|booth|kiosk|well|stage|bench/i.test(a.name));
-    const lampLike = kitP.filter((a) => /lamp|post|light/i.test(a.name));
-    const archLike = kitP.filter((a) => /arch|gate|entrance/i.test(a.name));
+    // themed families for the structured plaza dressing
+    const stallLike = kitB.filter((a) => /stall|stand|market|kiosk/i.test(a.name));
+    const propStalls = kitP.filter((a) => /stall|stand|market|cart|booth|kiosk|well|stage|bench|table/i.test(a.name));
+    const shopPool = kitB.filter((a) => !stallLike.includes(a));
+    const lampLike = kitP.filter((a) => /lamp|post/i.test(a.name) && !/path|marker|sign/i.test(a.name));
+    const archLike = assets.filter((a) => (a.role === "prop" || a.role === "gate") && /arch|gate|entrance/i.test(a.name));
+    // 🎄 signature dressing pieces (absent from a kit → that dressing skips)
+    const pick = (re: RegExp): SeasonAssetDef | undefined => assets.find((a) => re.test(a.name));
+    const icicleRun = pick(/icicle light/i);
+    const garlandRun = pick(/porch rail garland/i);
+    const stockingSet = pick(/hung stocking/i);
+    const wreath = pick(/door wreath/i);
+    const candle = pick(/window candle/i);
+    const pathMarkers = pick(/path markers/i);
+    const laneTile = pick(/lane tile/i);
+    const rinkTile = pick(/ice rink tile/i);
+    const rinkBoard = pick(/rink board/i);
+    const skates = pick(/ice skates/i);
+    const sleigh = pick(/sleigh/i);
+    const plough = pick(/snowplough/i);
+    const snowman = pick(/snowman/i);
+    const snowballs = pick(/snowball/i);
+    const fort = pick(/snow fort/i);
+    const inflatable = pick(/inflatable/i);
+    const wireReindeer = pick(/wireframe reindeer/i);
+    const lawnBall = pick(/ornament ball/i);
+    const presentBig = pick(/big wrapped present/i);
+    const presentPile = pick(/present pile/i);
+    const sack = pick(/sack of toys/i);
+    const mailbox = pick(/letters-to-santa/i);
+    const gingerbread = pick(/gingerbread/i);
+    const treeRack = pick(/tree rack/i);
+    const baler = pick(/netting baler/i);
+    const lotStand = pick(/tree lot stand/i);
+    const nettedBundle = pick(/netted tree bundle/i);
+    const workbench = pick(/toy workbench/i);
+    const wrapTable = pick(/wrapping table/i);
+    const toyShelf = pick(/toy shelf/i);
+    const treatTable = pick(/treat table/i);
+    const signPost = pick(/sign post/i);
 
+    const place = (a: SeasonAssetDef | undefined, x: number, z: number, rot: number, dy?: number) => {
+      if (!a || a.role === "terrain") return; // ground programs are never spawned as props
+      glb.push({ file: a.file, name: a.name, role: a.role, x, z, rot, s: 1, h: terrain(x, z), dy });
+    };
+    // a piece's FRONT face is +Z; offset d metres out of its front wall
+    const front = (x: number, z: number, rot: number, d: number): [number, number] => [x + Math.sin(rot) * d, z + Math.cos(rot) * d];
+    const clearOfRoads = (x: number, z: number, pad: number) => {
+      for (const seg of roads) if (roadDist(x, z, seg) < seg.w / 2 + pad) return false;
+      return true;
+    };
+    const angGap = (a: number, b: number, gap: number) => {
+      const d = Math.abs(((a - b) % (Math.PI * 2) + Math.PI * 2) % (Math.PI * 2));
+      return Math.min(d, Math.PI * 2 - d) < gap;
+    };
+    // keep-out list so signature pieces never end up inside filler houses
+    const taken: { x: number; z: number; r: number }[] = [];
+    let anchor: { x: number; z: number; rot: number } | null = null;
+    // workshop bearing (jittered once, reused by the market arc so the stall
+    // row always faces AWAY from the anchor building)
+    const bA = Math.PI + range(rnd, -0.35, 0.35);
+
+    // ---- the centre ----
     if (p.type === "landmark" && kitL.length > 0) {
       const a = kitL[Math.floor(rnd() * kitL.length)];
-      glb.push({ file: a.file, name: a.name, role: "landmark", x: p.x, z: p.z + range(rnd, -4, 4), rot: rnd() * Math.PI * 2, s: 1, h: terrain(p.x, p.z) });
-    } else if (p.type === "capital" && kitL.length > 0) {
-      // 🎄 kit-image plaza: the kit's iconic centrepiece (tree/statue/tower…)
-      // dead centre, a second landmark framing it from behind
+      place(a, p.x, p.z + range(rnd, -4, 4), rnd() * Math.PI * 2);
+    } else if (cap && kitL.length > 0) {
+      // 🎄 kit-composition centre: the iconic tree dead centre, the big
+      // anchor building right behind it (the editor-scene workshop row)
       const centre = kitL.find((a) => /tree|skeleton|pyramid|moai|tower|dome|flag|statue|kiosco|fountain|carousel|lighthouse|throne|keep|shrine|obelisk|mausoleum|well/i.test(a.name)) ?? kitL[0];
-      glb.push({ file: centre.file, name: centre.name, role: "landmark", x: p.x, z: p.z, rot: rnd() * Math.PI * 2, s: 1, h: terrain(p.x, p.z) });
+      place(centre, p.x, p.z, rnd() * Math.PI * 2);
       const back = kitL.find((a) => a.file !== centre.file) ?? centre;
-      const bA = rnd() * Math.PI * 2;
-      const bx = p.x + Math.cos(bA) * p.r * 0.3, bz = p.z + Math.sin(bA) * p.r * 0.3;
-      glb.push({ file: back.file, name: back.name, role: "landmark", x: bx, z: bz, rot: Math.atan2(p.x - bx, p.z - bz), s: 1, h: terrain(bx, bz) });
+      const bx = p.x + Math.cos(bA) * p.r * 0.26, bz = p.z + Math.sin(bA) * p.r * 0.26;
+      const brot = Math.atan2(p.x - bx, p.z - bz);
+      place(back, bx, bz, brot);
+      anchor = { x: bx, z: bz, rot: brot };
+    } else if (p.type === "town") {
+      // villages ring a kit tree on their square (christmas kits carry one)
+      place(kitL.find((a) => /tree/i.test(a.name)) ?? kitT[0], p.x, p.z, rnd() * Math.PI * 2);
     }
-    // kit buildings huddled tight around the plaza (facing the centre)
-    const kitCount = p.type === "capital" ? 6 : p.type === "town" ? 5 : 4;
+
+    // ---- kit shops huddled tight around the plaza, facing the centre ----
+    const kitCount = cap ? Math.min(7, n) : p.type === "town" ? 5 : 4;
+    const shops = shopPool.length > 0 ? shopPool : kitB;
     for (let i = 0; i < Math.min(kitCount, n); i++) {
-      if (kitB.length === 0) break;
-      const a = kitB[Math.floor(rnd() * kitB.length)];
-      const ang = (i / kitCount) * Math.PI * 2 + rnd() * 0.55;
-      const dist = p.r * (p.type === "capital" ? range(rnd, 0.36, 0.58) : range(rnd, 0.42, 0.62));
+      if (shops.length === 0) break;
+      const a = shops[Math.floor(rnd() * shops.length)];
+      const ang = (i / kitCount) * Math.PI * 2 + range(rnd, -0.2, 0.2) + (cap ? 0.9 : 0.35);
+      const dist = p.r * (cap ? range(rnd, 0.3, 0.42) : p.type === "town" ? range(rnd, 0.34, 0.48) : range(rnd, 0.4, 0.55));
       const gx = p.x + Math.cos(ang) * dist, gz = p.z + Math.sin(ang) * dist;
-      glb.push({ file: a.file, name: a.name, role: "building", x: gx, z: gz, rot: Math.atan2(p.x - gx, p.z - gz) + range(rnd, -0.2, 0.2), s: 1, h: terrain(gx, gz) });
+      const rot = Math.atan2(p.x - gx, p.z - gz) + range(rnd, -0.16, 0.16);
+      place(a, gx, gz, rot);
+      taken.push({ x: gx, z: gz, r: 6 });
+      // hung dressing on the shop front (the kit's light-strung eaves look)
+      const fd = (a.fd ?? 4) / 2 + 0.3;
+      if (cap || p.type === "town") {
+        const [fx, fz] = front(gx, gz, rot, fd);
+        place(garlandRun, fx, fz, rot, 0.8);
+        if (cap) {
+          place(wreath, fx, fz, rot, 2.15);
+          const rx = Math.cos(rot), rz = -Math.sin(rot);
+          place(candle, fx + rx * 0.95, fz + rz * 0.95, rot, 1.55);
+          place(candle, fx - rx * 0.95, fz - rz * 0.95, rot, 1.55);
+          place(icicleRun, fx, fz, rot, (a.th ?? 7) * 0.42);
+        }
+      }
     }
-    // procedural filler homes/shops on the outer band
-    const forI = p.type === "capital" ? 22 : p.type === "town" ? 10 : p.type === "farm" ? 5 : 6;
+
+    // ---- market row ringing the centrepiece ----
+    // stalls arc the side OPPOSITE the anchor building so the row never
+    // clips it, and the tree stays framed between the row and the workshop
+    const stallN = cap ? 6 : p.type === "town" ? 3 : 0;
+    const stallPieces = stallLike.length > 0 ? stallLike : propStalls;
+    for (let i = 0; i < stallN && stallPieces.length > 0; i++) {
+      const a = stallPieces[i % stallPieces.length];
+      const base = anchor ? Math.atan2(anchor.z - p.z, anchor.x - p.x) + Math.PI : 0.5;
+      const ang = anchor
+        ? base + ((i / (stallN - 1)) - 0.5) * 3.4
+        : (i / stallN) * Math.PI * 2 + 0.5;
+      const dist = p.r * (cap ? 0.19 : 0.24);
+      const px = p.x + Math.cos(ang) * dist, pz = p.z + Math.sin(ang) * dist;
+      const rot = Math.atan2(p.x - px, p.z - pz);
+      place(a, px, pz, rot);
+      taken.push({ x: px, z: pz, r: 3.4 });
+      const fd = (a.fd ?? 4) / 2 + 0.25;
+      const [fx, fz] = front(px, pz, rot, fd);
+      place(icicleRun, fx, fz, rot, 2.45);
+      place(garlandRun, fx, fz, rot, 0.8);
+      if (i % 2 === 0) place(stockingSet, fx, fz, rot, 1.6);
+      if (i % 3 === 0) { const [tx, tz] = front(px, pz, rot, fd + 1.1); place(treatTable, tx, tz, rot); }
+    }
+
+    // ---- lamps, gate arches, lane dressing ----
+    // lamps ring INSIDE the shop band (between stalls and shops), clear of walls
+    const lampN = cap ? 6 : p.type === "town" ? 3 : 0;
+    for (let i = 0; i < lampN && lampLike.length > 0; i++) {
+      const a = lampLike[i % lampLike.length];
+      const ang = (i / lampN) * Math.PI * 2 + 0.95;
+      const dist = p.r * (cap ? 0.245 : 0.3);
+      const lx = p.x + Math.cos(ang) * dist, lz = p.z + Math.sin(ang) * dist;
+      if (taken.some((t) => Math.hypot(lx - t.x, lz - t.z) < t.r + 1.5)) continue;
+      place(a, lx, lz, ang + Math.PI);
+      taken.push({ x: lx, z: lz, r: 1.2 });
+    }
+    const archAngs = cap ? [0.3, 0.3 + Math.PI] : [Math.atan2(p.z, p.x)];
+    for (let i = 0; i < archAngs.length && archLike.length > 0; i++) {
+      const a = archLike[i % archLike.length];
+      const ang = archAngs[i];
+      const px = p.x + Math.cos(ang) * p.r * 0.62, pz = p.z + Math.sin(ang) * p.r * 0.62;
+      place(a, px, pz, Math.PI / 2 - ang); // width axis ⟂ the road it spans
+      taken.push({ x: px, z: pz, r: 3.5 }); // fillers keep the gateway clear
+      if (pathMarkers) {
+        for (let t = 0.3; t < 0.56; t += 0.05) {
+          const side = Math.round(t * 40) % 2 === 0 ? 1 : -1;
+          const mx = p.x + Math.cos(ang) * p.r * t + Math.cos(ang + Math.PI / 2) * 5.6 * side;
+          const mz = p.z + Math.sin(ang) * p.r * t + Math.sin(ang + Math.PI / 2) * 5.6 * side;
+          if (taken.some((tk) => Math.hypot(mx - tk.x, mz - tk.z) < tk.r + 1.4)) continue;
+          place(pathMarkers, mx, mz, Math.PI / 2 - ang);
+          taken.push({ x: mx, z: mz, r: 1.2 });
+        }
+      }
+      if (laneTile) {
+        for (let k = 0; k < 3; k++) {
+          const t = 0.66 + k * 0.05;
+          const lx = p.x + Math.cos(ang) * p.r * t, lz = p.z + Math.sin(ang) * p.r * t;
+          place(laneTile, lx, lz, Math.PI / 2 - ang);
+          taken.push({ x: lx, z: lz, r: 1.5 });
+        }
+      }
+    }
+
+    // ---- yard dressing fills the garden band (a lived-in village) ----
+    const yardKit = [snowman, fort, inflatable, wireReindeer, lawnBall, gingerbread, mailbox, presentPile, sack].filter(Boolean) as SeasonAssetDef[];
+    const yardN = cap ? 14 : p.type === "town" ? 8 : 4;
+    for (let i = 0; i < yardN && yardKit.length > 0; i++) {
+      const a = yardKit[i % yardKit.length];
+      const ang = rnd() * Math.PI * 2;
+      const dist = p.r * range(rnd, cap ? 0.44 : 0.5, 0.72);
+      const yx = p.x + Math.cos(ang) * dist, yz = p.z + Math.sin(ang) * dist;
+      if (!clearOfRoads(yx, yz, 3)) continue;
+      if (taken.some((t) => Math.hypot(yx - t.x, yz - t.z) < t.r + 2)) continue;
+      place(a, yx, yz, rnd() * Math.PI * 2);
+      taken.push({ x: yx, z: yz, r: 2 }); // filler houses keep their distance
+    }
+
+    // ---- kit prop sprinkle across the whole POI band ----
+    // every kit owns signature clutter (barrels & cones, crates, pots, crates
+    // of fish…) — the yard dressing above only handles christmas kits, so this
+    // general sprinkle dresses EVERY season's villages and no band reads bare
+    const sprinkle = cap ? 12 : p.type === "town" ? 7 : p.type === "farm" ? 5 : 6;
+    const clutter = kitP.filter((a) => !a.noCol); // ground tiles & light runs only make sense in their structured slots
+    for (let i = 0; i < sprinkle && clutter.length > 0; i++) {
+      const a = clutter[Math.floor(rnd() * clutter.length)];
+      if (a.role === "terrain") continue;
+      const ang = rnd() * Math.PI * 2;
+      const dist = p.r * range(rnd, 0.3, 0.82);
+      const px = p.x + Math.cos(ang) * dist, pz = p.z + Math.sin(ang) * dist;
+      if (!clearOfRoads(px, pz, 2.6)) continue;
+      if (taken.some((t) => Math.hypot(px - t.x, pz - t.z) < t.r + 1.4)) continue;
+      place(a, px, pz, rnd() * Math.PI * 2);
+      taken.push({ x: px, z: pz, r: 1.3 });
+    }
+
+    // ---- procedural filler homes/shops on the outer band ----
+    const forI = cap ? 20 : p.type === "town" ? 10 : p.type === "farm" ? 5 : 6;
     for (let i = 0; i < forI; i++) {
       const ang = rnd() * Math.PI * 2;
-      const dist = p.r * range(rnd, 0.52, 0.92);
+      const dist = p.r * range(rnd, 0.5, 0.74);
       const bx = p.x + Math.cos(ang) * dist, bz = p.z + Math.sin(ang) * dist;
-      // keep clear of the stub road entrance
-      let clear = true;
-      for (const seg of roads) if (roadDist(bx, bz, seg) < seg.w / 2 + 4) { clear = false; break; }
+      // keep clear of the stub road entrance and signature pieces
+      let clear = clearOfRoads(bx, bz, 4) && !taken.some((t) => Math.hypot(bx - t.x, bz - t.z) < t.r + 4.5);
       if (!clear) continue;
       const w = range(rnd, 3.6, 6.2), d = range(rnd, 3.6, 6.2);
       const kind: Building["kind"] = p.type === "farm" ? (rnd() < 0.6 ? 6 : 2) : rnd() < 0.34 ? 2 : rnd() < 0.6 ? 1 : 0;
-      const h = kind === 2 ? range(rnd, 3.2, 4.4) : kind === 0 ? range(rnd, 7, p.type === "capital" && i % 6 === 0 ? 30 : 14) : range(rnd, 4, 7.5);
+      const h = kind === 2 ? range(rnd, 3.2, 4.4) : kind === 0 ? range(rnd, 7, cap && i % 6 === 0 ? (KM < 4 ? 13 : 30) : 14) : range(rnd, 4, 7.5);
       addBuilding(bx, bz, w, d, h, kind);
     }
-    // 🏕️ structured plaza dressing — market row + lamps + gate arch
-    if (p.type === "capital") {
-      // market stalls in an arc facing the square (the kit-preview market row)
-      for (let i = 0; i < 6 && stallLike.length > 0; i++) {
-        const a = stallLike[i % stallLike.length];
-        const ang = (i / 6) * Math.PI * 2 + 0.26;
-        const px = p.x + Math.cos(ang) * p.r * 0.3, pz = p.z + Math.sin(ang) * p.r * 0.3;
-        glb.push({ file: a.file, name: a.name, role: "prop", x: px, z: pz, rot: Math.atan2(p.x - px, p.z - pz), s: 1, h: terrain(px, pz) });
+
+    // 🎄 capital signature set — the kit composition's hero pieces
+    // (angles dodge the shop ring's starting bearing so nothing overlaps)
+    if (cap) {
+      // ice rink off the shop gaps: 2×2 tiles, boards all round
+      if (rinkTile && rinkBoard) {
+        const ra = 0.45;
+        const rx = p.x + Math.cos(ra) * p.r * 0.36, rz = p.z + Math.sin(ra) * p.r * 0.36;
+        for (const [ox, oz] of [[-2, -2], [2, -2], [-2, 2], [2, 2]] as const) place(rinkTile, rx + ox, rz + oz, 0);
+        for (const [ox, oz, rr] of [
+          [-2, -4.15, 0], [2, -4.15, 0], [-2, 4.15, 0], [2, 4.15, 0],
+          [-4.15, -2, Math.PI / 2], [-4.15, 2, Math.PI / 2], [4.15, -2, Math.PI / 2], [4.15, 2, Math.PI / 2],
+        ] as const) place(rinkBoard, rx + ox, rz + oz, rr);
+        place(skates, rx - 5.6, rz + 3.4, rnd() * Math.PI * 2);
+        place(snowballs, rx + 5.4, rz - 3.6, rnd() * Math.PI * 2);
+        taken.push({ x: rx, z: rz, r: 7 });
       }
-      // garland lamps ringing the square
-      for (let i = 0; i < 4 && lampLike.length > 0; i++) {
-        const a = lampLike[i % lampLike.length];
-        const ang = (i / 4) * Math.PI * 2 + 0.7;
-        const px = p.x + Math.cos(ang) * p.r * 0.18, pz = p.z + Math.sin(ang) * p.r * 0.18;
-        glb.push({ file: a.file, name: a.name, role: "prop", x: px, z: pz, rot: rnd() * Math.PI * 2, s: 1, h: terrain(px, pz) });
+      // sleigh parked before the workshop + the elf workyard beside it
+      if (anchor) {
+        const [sx, sz] = front(anchor.x, anchor.z, anchor.rot, 7.94 / 2 + 3.6 / 2 + 3.2);
+        place(sleigh, sx, sz, anchor.rot + 0.3);
+        const rx = Math.cos(anchor.rot), rz = -Math.sin(anchor.rot);
+        place(workbench, anchor.x + rx * 8.5, anchor.z + rz * 8.5, anchor.rot + Math.PI / 2);
+        const [wx, wz] = front(anchor.x + rx * 8.5, anchor.z + rz * 8.5, anchor.rot + Math.PI / 2, 2.1);
+        place(wrapTable, wx, wz, anchor.rot);
+        place(toyShelf, anchor.x + rx * 11.5, anchor.z + rz * 11.5, anchor.rot - 0.4);
+        place(sack, anchor.x + rx * 6.2, anchor.z + rz * 6.2, rnd() * Math.PI * 2);
+        taken.push({ x: anchor.x, z: anchor.z, r: 10 });
       }
-      // kit gate arches over two opposite avenues
-      for (let i = 0; i < 2 && archLike.length > 0; i++) {
-        const a = archLike[i % archLike.length];
-        const ang = i === 0 ? 0.3 : 0.3 + Math.PI;
-        const px = p.x + Math.cos(ang) * p.r * 0.62, pz = p.z + Math.sin(ang) * p.r * 0.62;
-        glb.push({ file: a.file, name: a.name, role: "prop", x: px, z: pz, rot: ang + Math.PI / 2, s: 1, h: terrain(px, pz) });
+      // presents under the tree
+      for (let i = 0; i < 5; i++) {
+        const pa = (i / 5) * Math.PI * 2 + 0.4;
+        const pd = 3.4 + (i % 2) * 1.3;
+        place(i % 2 === 0 ? presentPile : presentBig, p.x + Math.cos(pa) * pd, p.z + Math.sin(pa) * pd, pa + Math.PI / 2);
       }
-    } else if (archLike.length > 0) {
-      // every village greets you with its gate arch over the road in
-      const a = archLike[Math.floor(rnd() * archLike.length)];
-      const ang = Math.atan2(p.z, p.x);
-      const px = p.x + Math.cos(ang) * p.r * 0.62, pz = p.z + Math.sin(ang) * p.r * 0.62;
-      glb.push({ file: a.file, name: a.name, role: "prop", x: px, z: pz, rot: ang + Math.PI / 2, s: 1, h: terrain(px, pz) });
+      // tree lot by the west avenue (angle sits between shop-ring spokes)
+      if (treeRack && baler && lotStand) {
+        const ta = 4.05;
+        const tx = p.x + Math.cos(ta) * p.r * 0.5, tz = p.z + Math.sin(ta) * p.r * 0.5;
+        place(treeRack, tx, tz, ta + Math.PI / 2);
+        place(baler, tx + Math.cos(ta + Math.PI / 2) * 4.4, tz + Math.sin(ta + Math.PI / 2) * 4.4, ta);
+        place(lotStand, tx - Math.cos(ta + Math.PI / 2) * 4.6, tz - Math.sin(ta + Math.PI / 2) * 4.6, ta - 0.5);
+        for (let i = 0; i < 3; i++) place(nettedBundle, tx + range(rnd, -3.5, 3.5), tz + range(rnd, 3.2, 5.2), rnd() * Math.PI * 2);
+        taken.push({ x: tx, z: tz, r: 7 });
+      }
+      // the north-pole sign greets the main avenue
+      if (signPost) {
+        const sa = 0.3;
+        const sx2 = p.x + Math.cos(sa) * p.r * 0.52, sz2 = p.z + Math.sin(sa) * p.r * 0.52;
+        place(signPost, sx2, sz2, Math.PI / 2 - sa + Math.PI);
+        taken.push({ x: sx2, z: sz2, r: 2.5 });
+      }
     }
-    // kit props scattered across the plaza band
-    const props = p.type === "capital" ? 6 : 6;
-    for (let i = 0; i < props && kitP.length > 0; i++) {
-      const a = kitP[Math.floor(rnd() * kitP.length)];
-      const ang = rnd() * Math.PI * 2;
-      const dist = p.r * range(rnd, 0.3, 0.9);
-      glb.push({ file: a.file, name: a.name, role: "prop", x: p.x + Math.cos(ang) * dist, z: p.z + Math.sin(ang) * dist, rot: rnd() * Math.PI * 2, s: 1, h: terrain(p.x + Math.cos(ang) * dist, p.z + Math.sin(ang) * dist) });
-    }
-    // kit trees sprinkled at the POI rim
-    const rimTrees = p.type === "capital" ? 5 : 3;
+
+    // ---- dense kit pine ring closing the village silhouette ----
+    const rimTrees = cap ? 30 : p.type === "town" ? 16 : p.type === "farm" ? 8 : 12;
     for (let i = 0; i < rimTrees && kitT.length > 0; i++) {
       const a = kitT[Math.floor(rnd() * kitT.length)];
-      const ang = rnd() * Math.PI * 2;
-      const dist = p.r * range(rnd, 0.75, 1.05);
-      glb.push({ file: a.file, name: a.name, role: "tree", x: p.x + Math.cos(ang) * dist, z: p.z + Math.sin(ang) * dist, rot: rnd() * Math.PI * 2, s: 1, h: terrain(p.x + Math.cos(ang) * dist, p.z + Math.sin(ang) * dist) });
+      const ang = (i / rimTrees) * Math.PI * 2 + range(rnd, -0.09, 0.09);
+      if (cap && (angGap(ang, 0.3, 0.26) || angGap(ang, 0.3 + Math.PI, 0.26))) continue; // avenues stay open
+      const dist = p.r * range(rnd, 0.8, 1.04);
+      const tx = p.x + Math.cos(ang) * dist, tz = p.z + Math.sin(ang) * dist;
+      if (!clearOfRoads(tx, tz, 3.5)) continue;
+      place(a, tx, tz, rnd() * Math.PI * 2);
     }
   };
   for (const p of pois) buildPoi(p);
@@ -393,7 +600,8 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
     const x = rnd();
     return x < 0.68 ? 0 : x < 0.93 ? (nFoliage > 1 ? 1 : 0) : (nFoliage > 2 ? 2 : 0);
   };
-  const TREE_COUNT = Math.round(1500 * K * 1.35);
+  // 🌲 S1's tight arena packs the woods — no empty meadows between villages
+  const TREE_COUNT = Math.round(1500 * K * 1.35 * (def.id === "s1" ? 2.0 : 1));
   for (let i = 0; i < TREE_COUNT; i++) {
     const r = Math.sqrt(rnd()) * (WALL_R - 40);
     const a = rnd() * Math.PI * 2;
@@ -405,7 +613,7 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
     for (const seg of roads) if (roadDist(x, z, seg) < seg.w / 2 + 5) { blocked = true; break; }
     if (blocked) continue;
     // dense forest bands mid-field, thinner near the rim
-    const density = r < WALL_R * 0.35 ? 0.62 : r < WALL_R * 0.75 ? 0.92 : 0.8;
+    const density = r < WALL_R * 0.35 ? 0.72 : r < WALL_R * 0.75 ? 0.94 : 0.85;
     if (rnd() > density) continue;
     trees.push({ x, z, r: 0.62, s: range(rnd, 0.85, 1.4), kind: poolOf() as Tree["kind"] });
   }
@@ -483,8 +691,8 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
   if (pois.length > 0) {
     const cap = pois[0];
     for (let i = 0; i < 6; i++) {
-      const a = 2.2 + i * 0.16;
-      const d = cap.r * 0.78;
+      const a = 2.16 + i * 0.14;
+      const d = cap.r * 0.72;
       const px = cap.x + Math.cos(a) * d, pz = cap.z + Math.sin(a) * d;
       if (carBlocked(px, pz)) continue;
       cars.push({ x: px, z: pz, rot: a + Math.PI, c: (i + 2) % 8, t: SEASON_FLEET[(i * 5 + 1) % SEASON_FLEET.length] });
@@ -596,12 +804,21 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
     rockCi.push(circles.length);
     circles.push({ x: rk.x, z: rk.z, r: 0.8 * rk.s, rock: i, top: terrain(rk.x, rk.z) + 0.85 * rk.s });
   });
-  // kit pieces: solid boxes for buildings/landmarks (standable roofs), posts for props
+  // kit pieces: solid boxes for buildings/landmarks (standable roofs), posts
+  // for props, discs for parked vehicles — the asset table's measured metrics
+  // (fw/fd/fh/cr/noCol) win over the random fallback whenever present
   const kitRnd = mulberry32(seed ^ 0x9e3779b9);
+  const assetByFile = new Map(assets.map((a) => [a.file, a]));
   for (const g of glb) {
+    const a = assetByFile.get(g.file);
+    if (a?.noCol || g.role === "gate") continue; // cosmetic dressing — walk through
+    if (a?.cr !== undefined) { circles.push({ x: g.x, z: g.z, r: a.cr }); continue; }
     const fp = kitFootprint(g.role, kitRnd);
     if (g.role === "building" || g.role === "landmark") {
-      boxes.push({ x: g.x, z: g.z, w: fp.w, d: fp.d, h: fp.h, top: fp.h + 0.4 });
+      const w = a?.fw ?? fp.w, d = a?.fd ?? fp.d, h = a?.fh ?? fp.h;
+      boxes.push({ x: g.x, z: g.z, w, d, h, top: h + 0.4 });
+    } else if (g.role === "vehicle") {
+      circles.push({ x: g.x, z: g.z, r: 1.2 });
     } else if (g.role === "prop") {
       circles.push({ x: g.x, z: g.z, r: fp.w });
     } else {

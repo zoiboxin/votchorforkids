@@ -13,7 +13,10 @@ for (const def of SEASONS) {
     const w = generateSeasonWorld(def.id);
     const assets = SEASON_ASSETS[def.id] ?? [];
     const kitPlaced = w.glb.length;
-    const buildings = w.buildings.length;
+    // kit-built houses & landmarks are the village now (S1's plaza carries 726
+    // kit pieces and only a handful of procedural fillers) — count both
+    const kitStructures = w.glb.filter((g) => g.role === "building" || g.role === "landmark").length;
+    const buildings = w.buildings.length + kitStructures;
     const trees = w.trees.length;
     const pois = w.pois.length;
     const roads = w.roads.length;
