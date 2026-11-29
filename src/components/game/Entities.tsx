@@ -220,6 +220,11 @@ export function GameLoop({ engine, clockRef }: { engine: GameEngine; clockRef: C
     const dt = Math.min(0.05, dt0);
     engine.update(dt);
     clockRef.current = engine.clock;
+    // 🚶 the pose clock is the SIM seconds clock (engine.elapsed) — engine.clock
+    // is the sky's day-PHASE (0→1, eased toward noon/night targets), which crawls
+    // ~0.00004/frame: feeding it here froze every stride at ~0.04% speed and the
+    // body GLIDED over the ground with dead legs (the "walking looks like
+    // sliding" bug). clockRef stays the day-phase for the nightFactor readers.
     if (lantern.current) lantern.current.intensity = nightFactor(engine.clock) * 26;
 
     // player mesh (hidden while riding in the police van, wearing an animal disguise, or driving a car)
@@ -251,7 +256,7 @@ export function GameLoop({ engine, clockRef }: { engine: GameEngine; clockRef: C
       let bd = p.face - beastMesh.rotation.y;
       bd = Math.atan2(Math.sin(bd), Math.cos(bd));
       beastMesh.rotation.y += bd * Math.min(1, dt * 14);
-      poseCharacter(beastMesh, Math.hypot(p.vx, p.vz), clockRef.current, {
+      poseCharacter(beastMesh, Math.hypot(p.vx, p.vz), engine.elapsed, {
         airborne: p.y > 0.12,
         vy: p.vy,
         zombie: true,
@@ -273,7 +278,7 @@ export function GameLoop({ engine, clockRef }: { engine: GameEngine; clockRef: C
       const f = Math.min(1, el / 0.5);
       downEz = f * f * (3 - 2 * f);
     }
-    poseCharacter(mesh, Math.hypot(p.vx, p.vz), clockRef.current, {
+    poseCharacter(mesh, Math.hypot(p.vx, p.vz), engine.elapsed, {
       airborne: p.y > 0.12,
       detained: engine.detainedT > 0,
       vy: p.vy,
@@ -365,7 +370,7 @@ export function GameLoop({ engine, clockRef }: { engine: GameEngine; clockRef: C
           rig.cur = playClip(rig.mixer, rig.clips, rig.cur, want);
           rig.mixer.update(dt);
         } else {
-          poseAnimal(am, Math.hypot(p.vx, p.vz), clockRef.current, 0);
+          poseAnimal(am, Math.hypot(p.vx, p.vz), engine.elapsed, 0);
         }
       }
     } else for (const rig of morphMeshes.values()) if (rig.root.visible) rig.root.visible = false;

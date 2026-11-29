@@ -95,10 +95,14 @@ function makeSeasonTerrain(pois: SeasonPoi[], roads: RoadSeg[], wallR: number) {
       t = t < 0 ? 0 : t > 1 ? 1 : t;
       const cx = seg.x1 + vx * t, cz = seg.z1 + vz * t;
       const d = Math.hypot(x - cx, z - cz);
-      const half = seg.w / 2 + 2.5;
+      // 🛣️ a 12 u graded shoulder (was 2.5) — the ground eases from the tarmac
+      // profile out to the wild terrain across a band the GROUND MESH can
+      // actually resolve: the old razor-thin blend vanished between grid
+      // vertices, so the rendered road floated above the land on a sheer cliff
+      const half = seg.w / 2 + 12;
       if (d < half) {
         const rh = roadProfileH(seg, t);
-        h = rh + (h - rh) * smooth01((d - seg.w / 2) / 2.5);
+        h = rh + (h - rh) * smooth01((d - seg.w / 2) / 12);
       }
     }
     // 🏘️ POIs sit on shared plateaus — applied AFTER the roads so a village
@@ -203,6 +207,8 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
    * like a canal (the terrain function flattens toward each segment's own h). */
   const roads: RoadSeg[] = [];
   const radials: number[] = [];
+  // 🚗 ring-road segments (traffic lanes) — parked cars keep OFF their tarmac
+  const ringSegs = new Set<RoadSeg>();
   const chunk = 120 * Math.max(0.7, K);
   for (let i = 0; i < 8; i++) {
     const a = (i / 8) * Math.PI * 2 + range(rnd, -0.06, 0.06);
@@ -221,7 +227,9 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
     const N = Math.max(16, Math.round((2 * Math.PI * r) / chunk));
     for (let i = 0; i < N; i++) {
       const a0 = (i / N) * Math.PI * 2, a1 = ((i + 1) / N) * Math.PI * 2;
-      roads.push({ x1: Math.cos(a0) * r, z1: Math.sin(a0) * r, x2: Math.cos(a1) * r, z2: Math.sin(a1) * r, w: 10, h: 0 });
+      const seg: RoadSeg = { x1: Math.cos(a0) * r, z1: Math.sin(a0) * r, x2: Math.cos(a1) * r, z2: Math.sin(a1) * r, w: 10, h: 0 };
+      ringSegs.add(seg);
+      roads.push(seg);
     }
   };
   ringRoad(520 * K);
@@ -411,17 +419,20 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
    * taxis/hearses stream on seasonal maps). Colliders land with the rest below. */
   const cars: Car[] = [];
   const SEASON_FLEET: readonly number[] = [0, 0, 1, 1, 2, 2, 3, 3, 6, 6, 7, 7, 8, 8, 9, 9];
-  /** ON the tarmac or overlapping a junction/stub mouth — a parked kerb-side
-   *  car sits at roadDist ≈ w/2 + 2.9 from its OWN segment, so the thresholds
-   *  here must stay INSIDE that (the old +4.2 blanket rejected every car). */
-  const carBlocked = (x: number, z: number): boolean => {
+  /** ON the tarmac or overlapping a junction/stub mouth — a kerb-side
+   *  shoulder-parked car sits at roadDist ≈ w/2 + 2.9 from its OWN segment, an
+   *  ON-tarmac parked car (radials only — the ring roads carry traffic) sits at
+   *  w/2 − 2.7, so `own` is skipped for it and the thresholds judge only the
+   *  OTHER segments (junctions, stub mouths, crossing tarmac). */
+  const carBlocked = (x: number, z: number, own?: RoadSeg): boolean => {
     for (const seg of roads) {
+      if (seg === own) continue;
       const d = roadDist(x, z, seg);
-      if (d < seg.w / 2 + 1.2) return true; // on the tarmac
+      if (d < seg.w / 2 + 1.2) return true; // on another road's tarmac
       if (d < seg.w / 2 + 5.5) {
         // near the kerb of ANOTHER segment → this is a junction or stub mouth
         for (const o of roads) {
-          if (o === seg) continue;
+          if (o === seg || o === own) continue;
           if (roadDist(x, z, o) < o.w / 2 + 6.5) return true;
         }
       }
@@ -442,15 +453,27 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
     const n = Math.min(Math.floor(L / step), seg.w >= 10.5 ? 2 : 1);
     const ux = vx / L, uz = vz / L;
     const heading = Math.atan2(vx, vz);
+    // 🅿️ radials park ON the tarmac kerb-side (parallel) — all four wheels ride
+    // the smooth graded road profile, so the body never half-clips the slab at
+    // the old off-road shoulder spot (the wagon nose buried into the tarmac).
+    // Ring roads carry the through-traffic fleet, so their cars stay on the
+    // grass shoulder where the jam-braking look-ahead can't snag them.
+    const onTarmac = !ringSegs.has(seg);
+    const kerb = onTarmac ? seg.w / 2 - 2.7 : seg.w / 2 + 2.9;
     let side = 1;
     for (let k = 1; k <= n; k++, side = -side) {
       const t = k / (n + 1);
-      const off = side * (seg.w / 2 + 2.9);
+      const off = side * kerb;
       const cx = seg.x1 + vx * t - uz * off, cz = seg.z1 + vz * t + ux * off;
       if (Math.hypot(cx, cz) > WALL_R - 30) continue;
-      if (carBlocked(cx, cz) || inPlaza(cx, cz)) continue;
+      if (carBlocked(cx, cz, onTarmac ? seg : undefined) || inPlaza(cx, cz)) continue;
+      // 🎲 ONE jitter scalar along the road — the old twin range() calls drew
+      // TWO different randoms (one per axis), scattering every car up to ~3 u
+      // ACROSS the kerb: on-tarmac parking drifted half off the slab, ring
+      // shoulder cars wandered toward the traffic lanes.
+      const j = range(rnd, -3, 3);
       cars.push({
-        x: cx + ux * range(rnd, -3, 3), z: cz + uz * range(rnd, -3, 3),
+        x: cx + ux * j, z: cz + uz * j,
         rot: heading + (side > 0 ? 0 : Math.PI), c: cars.length % 8,
         t: SEASON_FLEET[(cars.length * 7 + 3) % SEASON_FLEET.length],
       });

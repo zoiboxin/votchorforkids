@@ -21,7 +21,6 @@ import { isKitType, kitWheelR, makeKitCar } from "@/lib/game/cars/kit";
 import { buildMountainGeometry, clearPeaks, HILL_COLS, ROCK_COLS, type Peak } from "@/lib/game/mountainShapes";
 import { mulberry32, range } from "@/lib/game/rng";
 import type { SeasonWorld } from "@/lib/game/seasonWorld";
-import { roadProfileH } from "@/lib/game/seasonWorld";
 import type { SeasonDef, SeasonPalette, FoliageKind } from "@/lib/game/seasons";
 
 /* ------------------------- environment ------------------------- */
@@ -304,11 +303,13 @@ function SeasonGround({ world }: { world: SeasonWorld }) {
   const pal = world.def.pal;
   const geo = useMemo(() => {
     // the mesh hugs the arena: a 2×2 km village grounds on a ~2.7 km plate,
-    // the 4×4 maps keep the old ~4.7 km one. 220 segments keep the fine
-    // terrain octaves visible (what you walk is what you see — the physics
-    // samples the SAME terrain function).
+    // the 4×4 maps keep the old ~4.7 km one. Grid pitch tracks ~11 u so the
+    // fine terrain octaves AND the 7 u road shoulders stay visible (what you
+    // walk is what you see — the physics samples the SAME terrain function;
+    // the old fixed 220 grid left ~21 u cells on the 4 km maps, wide enough
+    // for a soul to vanish knee-deep into a rendered hill the physics ignores).
     const SIZE = Math.max(2700, world.map.wallR * 2 + 700);
-    const SEG = 220;
+    const SEG = Math.min(480, Math.max(230, Math.round(SIZE / 9)));
     const g = new THREE.PlaneGeometry(SIZE, SIZE, SEG, SEG);
     g.rotateX(-Math.PI / 2);
     const pos = g.attributes.position as THREE.BufferAttribute;
@@ -347,42 +348,77 @@ function SeasonGround({ world }: { world: SeasonWorld }) {
 
 function SeasonRoads({ world }: { world: SeasonWorld }) {
   const pal = world.def.pal;
-  const { roadGeo, lineGeo, plazaGeo } = useMemo(() => {
+  const { roadGeo, lineGeo, plazaGeo, shoulderGeo } = useMemo(() => {
     const strips: THREE.BufferGeometry[] = [];
     const lines: THREE.BufferGeometry[] = [];
+    const shoulders: THREE.BufferGeometry[] = [];
+    const terrain = world.map.terrain;
     for (const seg of world.roads) {
       const vx = seg.x2 - seg.x1, vz = seg.z2 - seg.z1;
       const L = Math.hypot(vx, vz) || 1;
       const nx = -vz / L, nz = vx / L;
-      // ⛰️ the tarmac GRADES with its physics profile — end heights (h1→h2)
-      // lift each corner so the road rides the hills instead of trenching
-      const y1 = roadProfileH(seg, 0) + 0.07;
-      const y2 = roadProfileH(seg, 1) + 0.07;
       const hw = seg.w / 2;
+      // ⛰️ the tarmac SAMPLES THE PHYSICS TERRAIN at every corner — the same
+      // function the ground mesh and the soles of every soul follow (its road
+      // grading rides the h1→h2 profile AND yields to POI plateaus where stub
+      // roads melt into a village square). Rendering a raw chord here used to
+      // leave the tarmac floating above / sunk under the graded land.
+      const y1 = terrain(seg.x1 + nx * hw, seg.z1 + nz * hw) + 0.07;
+      const y2 = terrain(seg.x1 - nx * hw, seg.z1 - nz * hw) + 0.07;
+      const y3 = terrain(seg.x2 + nx * hw, seg.z2 + nz * hw) + 0.07;
+      const y4 = terrain(seg.x2 - nx * hw, seg.z2 - nz * hw) + 0.07;
       const quad = new THREE.BufferGeometry();
       quad.setAttribute("position", new THREE.BufferAttribute(new Float32Array([
         seg.x1 + nx * hw, y1, seg.z1 + nz * hw,
-        seg.x2 + nx * hw, y2, seg.z2 + nz * hw,
-        seg.x2 - nx * hw, y2, seg.z2 - nz * hw,
-        seg.x1 - nx * hw, y1, seg.z1 - nz * hw,
+        seg.x2 + nx * hw, y3, seg.z2 + nz * hw,
+        seg.x2 - nx * hw, y4, seg.z2 - nz * hw,
+        seg.x1 - nx * hw, y2, seg.z1 - nz * hw,
       ]), 3));
       quad.setIndex([0, 1, 2, 0, 2, 3]);
       quad.computeVertexNormals();
       strips.push(quad);
-      // dashed centre line on the big roads — each dash follows the profile
+      // 🛣️ graded dirt shoulders — ribbons of quads hugging the same curve the
+      // terrain function blends along (road profile → wild ground across 12 u,
+      // sampled every ~14 u along the run so midspan hills never open a gap).
+      // They visually BRIDGE the tarmac edge into the ground mesh, so the road
+      // can never read as a floating slab on a cliff.
+      for (const side of [1, -1]) {
+        for (const [d0, d1] of [[hw, hw + 4], [hw + 4, hw + 12.5]] as const) {
+          const SUBS = Math.max(1, Math.round(L / 14));
+          for (let q = 0; q < SUBS; q++) {
+            const ta = q / SUBS, tb = (q + 1) / SUBS;
+            const pts: number[] = [];
+            for (const [t, d] of [[ta, d0], [tb, d0], [tb, d1], [ta, d1]] as const) {
+              const px = seg.x1 + vx * t + nx * side * d;
+              const pz = seg.z1 + vz * t + nz * side * d;
+              // every shoulder vertex rides the SAME physics terrain — the
+              // skirt can never drift from what walkers and cars stand on
+              pts.push(px, terrain(px, pz) + (d === d0 ? 0.05 : 0.02), pz);
+            }
+            const sk = new THREE.BufferGeometry();
+            sk.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pts), 3));
+            sk.setIndex([0, 1, 2, 0, 2, 3]);
+            sk.computeVertexNormals();
+            shoulders.push(sk);
+          }
+        }
+      }
+      // dashed centre line on the big roads — each dash rides the terrain too
       if (seg.w >= 9) {
         const n = Math.floor(L / 22);
         for (let k = 0; k < n; k++) {
           const t0 = k / n, t1 = t0 + 0.35 / n;
           const q = new THREE.BufferGeometry();
           const w0 = 0.35;
-          const yA = roadProfileH(seg, t0) + 0.12;
-          const yB = roadProfileH(seg, t1) + 0.12;
+          const xa0 = seg.x1 + vx * t0, za0 = seg.z1 + vz * t0;
+          const xa1 = seg.x1 + vx * t1, za1 = seg.z1 + vz * t1;
+          const yA = terrain(xa0, za0) + 0.12;
+          const yB = terrain(xa1, za1) + 0.12;
           q.setAttribute("position", new THREE.BufferAttribute(new Float32Array([
-            seg.x1 + vx * t0 + nx * w0, yA, seg.z1 + vz * t0 + nz * w0,
-            seg.x1 + vx * t1 + nx * w0, yB, seg.z1 + vz * t1 + nz * w0,
-            seg.x1 + vx * t1 - nx * w0, yB, seg.z1 + vz * t1 - nz * w0,
-            seg.x1 + vx * t0 - nx * w0, yA, seg.z1 + vz * t0 - nz * w0,
+            xa0 + nx * w0, yA, za0 + nz * w0,
+            xa1 + nx * w0, yB, za1 + nz * w0,
+            xa1 - nx * w0, yB, za1 - nz * w0,
+            xa0 - nx * w0, yA, za0 - nz * w0,
           ]), 3));
           q.setIndex([0, 1, 2, 0, 2, 3]);
           lines.push(q);
@@ -400,10 +436,12 @@ function SeasonRoads({ world }: { world: SeasonWorld }) {
       roadGeo: mergeGeometries(strips),
       lineGeo: mergeGeometries(lines),
       plazaGeo: mergeGeometries(plazas),
+      shoulderGeo: mergeGeometries(shoulders),
     };
   }, [world]);
   return (
     <group>
+      {shoulderGeo && <mesh geometry={shoulderGeo} frustumCulled={false}><meshLambertMaterial color={pal.dirt} side={THREE.DoubleSide} /></mesh>}
       {roadGeo && <mesh geometry={roadGeo} frustumCulled={false}><meshLambertMaterial color={pal.road} /></mesh>}
       {lineGeo && <mesh geometry={lineGeo} frustumCulled={false}><meshBasicMaterial color={pal.roadLine} /></mesh>}
       {plazaGeo && <mesh geometry={plazaGeo} frustumCulled={false}><meshLambertMaterial color={pal.plaza} /></mesh>}
@@ -929,7 +967,7 @@ function SeasonCars({ world, engine, clockRef }: { world: SeasonWorld; engine: G
         r.obj.add(cone);
         beams.push(cone);
       }
-      out.push({ src, i, t, obj: r.obj, wheels: r.wheels, steer: r.steer, beams, spin: 0, lastX: x, lastZ: z, y: terrain(x, z) });
+      out.push({ src, i, t, obj: r.obj, wheels: r.wheels, steer: r.steer, beams, spin: 0, lastX: x, lastZ: z, y: terrain(x, z) + 0.05 });
     };
     world.cars.forEach((c, i) => { if (isKitType(c.t)) build("park", i, c.t, c.c, c.x, c.z); });
     engine.traffic.forEach((t, i) => { if (isKitType(t.t)) build("traffic", i, t.t, t.c, t.x, t.z); });
@@ -971,8 +1009,9 @@ function SeasonCars({ world, engine, clockRef }: { world: SeasonWorld; engine: G
       }
       k.lastX = x; k.lastZ = z;
       // 🏔️ the body rides the season terrain — eased tighter when driven so
-      // rolling over the hills never leaves the wheels floating
-      const gy = terrain(x, z);
+      // rolling over the hills never leaves the wheels floating (+0.05 so the
+      // tyres kiss the tarmac slab instead of sinking a hair under it)
+      const gy = terrain(x, z) + 0.05;
       k.y += (gy - k.y) * Math.min(1, dt * (driven ? 14 : 7));
       k.obj.position.set(x, k.y, z);
       k.obj.rotation.y = rot;
