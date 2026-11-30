@@ -328,6 +328,17 @@ export function GameRoot() {
     // 🏙️ SOLO FLOW — the town island IS the lobby: boot it in roam mode and
     // count down to the season drop. A live relay room (Multiplayer panel or
     // "Play again" after a shared match) still gathers in the match lobby.
+    // 🏙 "Play again" after a night: the finished match left us holding its relay seat, which used to
+    // route us into the 30 s match-lobby TIMER instead of the town. Release the seat and walk the
+    // town lobby again; the roam lobby re-joins the relay on its own to share a clock with others.
+    if (net.code && (net.sessionStarted || engineRef.current?.mode === "match")) {
+      netRef.current?.detach();
+      netRef.current = null;
+      mpRef.current = false;
+      leaveMatchmaking();
+      startGame("lobby");
+      return;
+    }
     if (!net.code) {
       startGame("lobby");
       return;
