@@ -6,7 +6,7 @@ import {
   ESCAPE_LOST_S, FLIP_S, GRAVITY, GRAVEYARD, HAUL_CAMP_R, HEARSE_GUARD_COUNT_MAX, HEARSE_GUARD_COUNT_MIN, HEARSE_GUARD_DMG, HEARSE_GUARD_HP, HEARSE_GUARD_HOME_R, HEARSE_GUARD_LEASH, HEARSE_GUARD_SPEED, HEARSE_HOARD, HEARSE_TYPE, HURT_FLASH_S, ITEMS, INV_SLOTS, INV_STACK, ITEM_COUNT,
   ITEM_RESPAWN_S, JUMP_COST, JUMP2_COST, JUMP_BUFFER_S, JUMP_MULT, LAND_SQUASH_S, LAND_GRACE_S, LICENSE_COUNT, LICENSE_PICKUP_R, MAGNET_PULL, MAGNET_RADIUS, MASTER_MATCH_SEED, MAX_CARRY, MAX_CIV_HELD, MORPH_ANIMALS, PICKUP_RADIUS,
   FREEFALL_DRIFT, FREEFALL_VMAX, AUTO_CHUTE_MIN_H, AUTO_CHUTE_VY, FALL_SAFE_VY, FALL_DMG_PER_U,
-  POINTS_DELIVER, POINTS_PICKUP, POINTS_RESCUE, POLICE_COUNT, POLICE_SPEED, POLICE_SPRINT, POLICE_STATIONS, POWER_COUNT, POWER_JUNGLE_SHARE, POWER_PICKUP_R, POWER_RESPAWN_S, POWERS, RELEASE_GRACE_S, RESCUE_POINTS,
+  POINTS_DELIVER, POINTS_PICKUP, POINTS_RESCUE, POLICE_COUNT, POLICE_SPEED, POLICE_SPRINT, POLICE_STATIONS, type StationDef, POWER_COUNT, POWER_JUNGLE_SHARE, POWER_PICKUP_R, POWER_RESPAWN_S, POWERS, RELEASE_GRACE_S, RESCUE_POINTS,
   RESCUE_RADIUS, RUNNER_CATCH_CD, RUNNER_CATCH_R, RUNNER_COUNT, RUNNER_FLEE_R, RUNNER_LOSE_DELIVERIES, RUNNER_VOTE_RESPAWN_S, SCAVENGER_COUNT, SCAVENGER_SENSE_R, SPAWN, SONIC_MULT, STAR_DECAY_S, TAXI_TYPE, TOTAL_VOTES, TRAFFIC_COUNT, VEHICLE_AXLE, VEHICLE_AXLE_R, VEHICLE_GLB, VEHICLE_LABELS, VEHICLE_POOL, VEHICLE_STEER, VEHICLE_TOP, VAN_AXLE, VAN_LOAD_S, VAN_PATROL_GATE_S, VAN_PATROL_WAIT_S, VAN_RADIUS, VAN_SPEED, VAN_UNLOAD_S,
   AIRPORT, PLANE_COUNT, POWER_CARRY,
   ZOMBIE_DMG, ZOMBIE_NIGHT_SPEED,
@@ -1102,9 +1102,10 @@ export class GameEngine {
     this.circleR0 = world.circles.map((c) => c.r);
     this.treeHits = new Array(world.trees.length).fill(0);
     this.rockHp = new Array(world.rocks.length).fill(ROCK_HITS);
+    this.stations = this.buildStations();
     this.hideSpots = [
       { x: TOWN_SQUARE.x, z: TOWN_SQUARE.z },
-      ...POLICE_STATIONS.map((s) => stationGate(s)),
+      ...this.stations.map((s) => stationGate(s)),
       { x: SPAWN.x + 42, z: SPAWN.z + 18 },
       // 🏕️ the jungle camps shelter the crew at dusk too — bots gather round the safe fires
       ...this.world.camps.map((cp) => {
@@ -1290,11 +1291,54 @@ export class GameEngine {
     return freeSpot(this.rnd, this.world, 10, this.M.cityR - 10); // fallback: any city spot
   }
 
+  /** 🚓 the police precincts of THIS map: the town's four corner stations, or on a season arena one
+   *  station inside a village per quadrant (the same layout on every client: no random draws). */
+  stations: StationDef[] = [];
+  private buildStations(): StationDef[] {
+    if (!this.M.seasonal) return [...POLICE_STATIONS];
+    const pois = this.seasonPois();
+    const quads: [number, number][] = [[-1, -1], [1, -1], [-1, 1], [1, 1]];
+    const used = new Set<number>();
+    const okAt = (x: number, z: number, rad: number) => {
+      const q = { x, z };
+      resolve(q, rad, this.world);
+      return Math.abs(q.x - x) < 0.06 && Math.abs(q.z - z) < 0.06;
+    };
+    const out: StationDef[] = [];
+    for (const [qx, qz] of quads) {
+      // the biggest unused village in this quadrant (else the one nearest the quadrant's middle)
+      let pick = -1, score = -Infinity;
+      pois.forEach((p, i) => {
+        if (used.has(i)) return;
+        const inQ = Math.sign(p.x || 1) === qx && Math.sign(p.z || 1) === qz;
+        const s = (inQ ? 1e6 : 0) + p.r - Math.hypot(p.x - qx * this.M.wallR * 0.4, p.z - qz * this.M.wallR * 0.4) * 0.01;
+        if (s > score) { score = s; pick = i; }
+      });
+      if (pick < 0) continue;
+      used.add(pick);
+      const poi = pois[pick];
+      let spot: { x: number; z: number } | null = null;
+      for (let k = 0; k < 160 && !spot; k++) {
+        const a = k * 2.399963, d = poi.r * (0.18 + 0.5 * ((k % 8) / 8));
+        const x = poi.x + Math.cos(a) * d, z = poi.z + Math.sin(a) * d;
+        const sx = Math.sign(x || 1), sz = Math.sign(z || 1);
+        // the station, its van gate (toward the arena middle) and its evidence cage (away) must all be clear
+        if (okAt(x, z, 4) && okAt(x - sx * 17, z - sz * 17, 2.5) && okAt(x + sx * 14, z + sz * 14, 2.5)) spot = { x, z };
+      }
+      if (!spot) spot = this.spotAround(mulberry32(9100 + pick), poi.x, poi.z, poi.r * 0.2, poi.r * 0.8);
+      out.push({ x: spot.x, z: spot.z, name: `${(poi as { name?: string }).name ?? "Village"} Precinct` });
+    }
+    return out;
+  }
+  /** a van's waypoints: the town follows its street grid, a season arena drives point to point */
+  private route(fx: number, fz: number, tx: number, tz: number): { x: number; z: number }[] {
+    return this.M.seasonal ? [{ x: tx, z: tz }] : roadPath(fx, fz, tx, tz);
+  }
   /** Index of the station closest to a point — vans always take the nearest one. */
   private nearestStationIdx(x: number, z: number): number {
     let best = 0, bd = Infinity;
-    for (let i = 0; i < POLICE_STATIONS.length; i++) {
-      const s = POLICE_STATIONS[i];
+    for (let i = 0; i < this.stations.length; i++) {
+      const s = this.stations[i];
       const d = (s.x - x) * (s.x - x) + (s.z - z) * (s.z - z);
       if (d < bd) { bd = d; best = i; }
     }
@@ -1324,7 +1368,7 @@ export class GameEngine {
   private dispatchVan(v: PoliceVan, prisoner: PoliceVan["prisoner"], x: number, z: number) {
     v.state = "dispatch"; v.prisoner = prisoner;
     v.goal = { x, z };
-    v.path = roadPath(v.x, v.z, x, z);
+    v.path = this.route(v.x, v.z, x, z);
     v.rebuilds = 0; v.stallT = 0;
   }
 
@@ -1332,7 +1376,8 @@ export class GameEngine {
    *  beat. The cruiser never leaves its precinct's corner of the city, so it's
    *  always nearby when its streets need it. */
   private quadrantBeat(v: PoliceVan): { x: number; z: number } {
-    const st = POLICE_STATIONS[v.station];
+    const st = this.stations[v.station];
+    if (this.M.seasonal) { const a = this.rnd() * Math.PI * 2, d = 25 + this.rnd() * 70; return { x: st.x + Math.cos(a) * d, z: st.z + Math.sin(a) * d }; }
     const xs = ROADS.filter((r) => r >= Math.min(0, st.x) && r <= Math.max(0, st.x));
     const zs = ROADS.filter((r) => r >= Math.min(0, st.z) && r <= Math.max(0, st.z));
     for (let tries = 0; tries < 8; tries++) {
@@ -1534,8 +1579,8 @@ export class GameEngine {
       this.licenses.push({ id: this.nid(), x: p.x, z: p.z, active: true });
     }
     // police van fleet — one van per station, parked at its gate
-    for (let i = 0; i < POLICE_STATIONS.length; i++) {
-      const st = POLICE_STATIONS[i];
+    for (let i = 0; i < this.stations.length; i++) {
+      const st = this.stations[i];
       const g = stationGate(st);
       const ix = g.x + Math.sign(st.x) * 4, iz = g.z + Math.sign(st.z) * 4;
       this.vans.push({ id: this.nid(), station: i, x: ix, z: iz, rot: Math.atan2(st.x - ix, st.z - iz), state: "idle", path: [], goal: { x: ix, z: iz }, timer: 0, stallT: 0, rebuilds: 0, prisoner: null });
@@ -2280,7 +2325,7 @@ export class GameEngine {
     this.assignScavengers();
     // send every van home and park it at its gate
     for (const van of this.vans) {
-      const st = POLICE_STATIONS[van.station];
+      const st = this.stations[van.station];
       const g = stationGate(st);
       van.x = g.x + Math.sign(st.x) * 4; van.z = g.z + Math.sign(st.z) * 4;
       van.rot = Math.atan2(st.x - van.x, st.z - van.z);
@@ -3936,7 +3981,7 @@ export class GameEngine {
         if (v.stallT > 1.0) {
           v.stallT = 0;
           if (v.path.length > 1) v.path.shift();
-          else if (v.rebuilds < 4) { v.rebuilds++; v.path = roadPath(v.x, v.z, v.goal.x, v.goal.z); }
+          else if (v.rebuilds < 4) { v.rebuilds++; v.path = this.route(v.x, v.z, v.goal.x, v.goal.z); }
           else return true; // give up gracefully — close enough for a cartoon van
         }
       } else v.stallT = 0;
@@ -3956,17 +4001,17 @@ export class GameEngine {
   private abortVan(van: PoliceVan, civ?: Npc | undefined) {
     if (civ && civ.vanId === van.id) civ.vanId = undefined;
     van.prisoner = null;
-    const st = POLICE_STATIONS[van.station];
+    const st = this.stations[van.station];
     const g = stationGate(st);
     const home = { x: g.x + Math.sign(st.x) * 4, z: g.z + Math.sign(st.z) * 4 };
     van.goal = home;
-    van.path = roadPath(van.x, van.z, home.x, home.z);
+    van.path = this.route(van.x, van.z, home.x, home.z);
     van.state = "return";
   }
 
   /** The van doors open at the station: impound carried votes in the cage + fine, start the lock-up clock. */
   private lockUpPlayer(stationIdx: number) {
-    const st = POLICE_STATIONS[stationIdx];
+    const st = this.stations[stationIdx];
     const gate = stationGate(st);
     const p = this.player;
     p.x = gate.x; p.z = gate.z; p.y = 0; p.vx = p.vz = p.vy = 0;
@@ -4022,7 +4067,7 @@ export class GameEngine {
           if (van.timer <= 0) {
             const beat = this.quadrantBeat(van);
             van.goal = beat;
-            van.path = roadPath(van.x, van.z, beat.x, beat.z);
+            van.path = this.route(van.x, van.z, beat.x, beat.z);
             van.rebuilds = 0; van.stallT = 0;
             van.state = "patrol";
           }
@@ -4039,7 +4084,7 @@ export class GameEngine {
             // the runner drags the pickup point along — re-route periodically
             van.goal = { x: c.x, z: c.z };
             if (van.path.length === 0 || Math.hypot(van.path[van.path.length - 1].x - c.x, van.path[van.path.length - 1].z - c.z) > 18) {
-              van.path = roadPath(van.x, van.z, c.x, c.z);
+              van.path = this.route(van.x, van.z, c.x, c.z);
             }
           }
           if (this.stepVan(van, dt)) { van.state = "load"; van.timer = VAN_LOAD_S; }
@@ -4064,10 +4109,10 @@ export class GameEngine {
               const c = this.civById(pr.id);
               if (c) { c.timer = CIV_JAIL_S; c.x = van.x; c.z = van.z; }
             }
-            const st = POLICE_STATIONS[van.station];
+            const st = this.stations[van.station];
             const g = stationGate(st);
             van.goal = { x: g.x, z: g.z };
-            van.path = roadPath(van.x, van.z, g.x, g.z);
+            van.path = this.route(van.x, van.z, g.x, g.z);
             van.rebuilds = 0; van.stallT = 0;
             van.state = "toStation";
             sfx.siren();
@@ -4086,7 +4131,7 @@ export class GameEngine {
         case "unload": {
           van.timer -= dt;
           if (van.timer <= 0) {
-            const st = POLICE_STATIONS[van.station];
+            const st = this.stations[van.station];
             if (pr?.kind === "player") {
               this.lockUpPlayer(van.station);
             } else if (pr?.kind === "civ") {
@@ -4104,7 +4149,7 @@ export class GameEngine {
             const g = stationGate(st);
             const home = { x: g.x + Math.sign(st.x) * 4, z: g.z + Math.sign(st.z) * 4 };
             van.goal = home;
-            van.path = roadPath(van.x, van.z, home.x, home.z);
+            van.path = this.route(van.x, van.z, home.x, home.z);
             van.rebuilds = 0; van.stallT = 0;
             van.state = "return";
           }
@@ -7527,7 +7572,7 @@ export class GameEngine {
         if (this.detainedT <= 0) {
           if (this.arrest === "locked") {
             // time served — released right at the station gate, badge cleared, cops pushed back
-            const st = POLICE_STATIONS[this.arrestStation];
+            const st = this.stations[this.arrestStation];
             this.arrest = "free"; this.arrestStation = -1;
             this.invulnT = RELEASE_GRACE_S;
             this.drive = null; // belt & suspenders — release must never leave a phantom wheel
@@ -9208,7 +9253,7 @@ export class GameEngine {
       zone: this.zone, clock: this.clock, night: nightFactor(this.clock),
       detained: this.detainedT > 0, detainLeft: Math.max(0, this.detainedT),
       arrest: this.arrest,
-      station: this.arrestStation >= 0 ? POLICE_STATIONS[this.arrestStation].name : "",
+      station: this.arrestStation >= 0 ? this.stations[this.arrestStation].name : "",
       prompt, policeNear,
       civilians: this.civs.length, police: this.cops.length,
       won: this.won, elapsed: this.elapsed,

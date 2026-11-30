@@ -8,7 +8,7 @@ import {
   ChevronUp, Timer, Package, Copy, Check, X, Map as MapIcon, MousePointerClick, Eye, ScrollText,
 } from "lucide-react";
 import type { GameEngine } from "@/lib/game/engine";
-import { AIRPORT, DETAIN_SECONDS, GRAVEYARD, ITEMS, INV_SLOTS, MUSEUM, NIGHTS_TOTAL, POLICE_STATIONS, POWERS, PREHISTORIC, TOOLS, WILDLIFE_ENABLED } from "@/lib/game/constants";
+import { AIRPORT, DETAIN_SECONDS, GRAVEYARD, ITEMS, INV_SLOTS, MUSEUM, NIGHTS_TOTAL, POWERS, PREHISTORIC, TOOLS, WILDLIFE_ENABLED } from "@/lib/game/constants";
 import { BARN_BASE, HOSPITAL, MALL, RAILWAY, RAILWAY_stationHouse, SCHOOL } from "@/lib/game/worldgen";
 import { useGame } from "./store";
 import type { SeasonWorld } from "@/lib/game/seasonWorld";
@@ -272,7 +272,7 @@ function drawWorldMap(c: CanvasRenderingContext2D, S: number, engine: GameEngine
     c.beginPath(); c.arc(S / 2, S / 2 - 170 * K, 2.6 * U, 0, 6.3); c.fill();
   }
   // police stations — white squares with a navy badge (lobby map only)
-  for (const st of sm ? [] : POLICE_STATIONS) {
+  for (const st of engine.stations) {
     const sx = S / 2 + st.x * K, sz = S / 2 + st.z * K;
     const r = 4.6 * U;
     c.fillStyle = "#f2f4f0";

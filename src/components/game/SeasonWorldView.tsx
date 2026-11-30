@@ -25,6 +25,7 @@ import { mulberry32, range } from "@/lib/game/rng";
 import { snowIceMask, type SeasonWorld } from "@/lib/game/seasonWorld";
 import { makeCarLamps, setHeadlightNight } from "./headlights";
 import { GlbFleet } from "./GlbFleet";
+import { PoliceStations, PoliceVans } from "./WorldView";
 import type { SeasonDef, SeasonPalette, FoliageKind } from "@/lib/game/seasons";
 
 /* ------------------------- environment ------------------------- */
@@ -1724,6 +1725,8 @@ export function SeasonWorldView({ clockRef, engine }: { clockRef: React.MutableR
           drivers. Outside the static cull root: the culler hides whole groups,
           which would fight a driven car that's always in view. */}
       <SeasonCars world={world} engine={engine} clockRef={clockRef} />
+      <PoliceStations stations={engine.stations} terrain={world.map.terrain} />
+      <PoliceVans engine={engine} terrain={world.map.terrain} />
       <GlbFleet engine={engine} terrain={world.map.terrain} clockRef={clockRef} />
       <SeasonHeadlightPool world={world} engine={engine} clockRef={clockRef} />
       <SeasonStaticCuller staticRef={staticRoot} />

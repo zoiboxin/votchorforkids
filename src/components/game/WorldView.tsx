@@ -5,7 +5,7 @@ import type { ReactNode } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import {
-  AIRPORT, CITY_RADIUS, DEEP_JUNGLE_RADIUS, FARM_RADIUS, GRAVEYARD, HEARSE_TYPE, JUNGLE_RADIUS, MOUNTAIN_INNER, MOUNTAIN_OUTER, MUSEUM, POLICE_STATIONS, TAXI_TYPE, TREE_FALL_S, TREE_WOBBLE_S, VEHICLE_GLB, WALL_RADIUS, inPrehistoricValley, stationCage, stationGate,
+  AIRPORT, CITY_RADIUS, DEEP_JUNGLE_RADIUS, FARM_RADIUS, GRAVEYARD, HEARSE_TYPE, JUNGLE_RADIUS, MOUNTAIN_INNER, MOUNTAIN_OUTER, MUSEUM, POLICE_STATIONS, type StationDef, TAXI_TYPE, TREE_FALL_S, TREE_WOBBLE_S, VEHICLE_GLB, WALL_RADIUS, inPrehistoricValley, stationCage, stationGate,
   WILDLIFE_ENABLED,
 } from "@/lib/game/constants";
 import {
@@ -2177,19 +2177,19 @@ function makePoliceSignTexture(): THREE.CanvasTexture {
   return tex;
 }
 
-function PoliceStations() {
+export function PoliceStations({ stations = POLICE_STATIONS, terrain }: { stations?: readonly StationDef[]; terrain?: (x: number, z: number) => number }) {
   const signTex = useMemo(() => makePoliceSignTexture(), []);
   const rails = useRef<THREE.InstancedMesh>(null!);
   const beaconMat = useMemo(() => new THREE.MeshBasicMaterial({ color: "#ff4d5e", transparent: true, opacity: 0.95 }), []);
   // one gate sign post + board per station
-  const signs = useMemo(() => POLICE_STATIONS.map((st) => {
+  const signs = useMemo(() => stations.map((st) => {
     const g = stationGate(st);
     return { x: g.x + Math.sign(st.x) * 8.5, z: g.z + Math.sign(st.z) * 8.5, rot: Math.atan2(-Math.sign(st.x), -Math.sign(st.z)) };
   }), []);
   // cage perimeter rails: 8 segments × 2 heights per station, one instanced draw call
   useLayoutEffect(() => {
     let i = 0;
-    for (const st of POLICE_STATIONS) {
+    for (const st of stations) {
       const cg = stationCage(st);
       const R = 3.4;
       const corners = [[-R, -R], [R, -R], [R, R], [-R, R]] as const;
@@ -2200,7 +2200,7 @@ function PoliceStations() {
         const horiz = Math.abs(bz - az) < 0.01;
         for (const y of [1.35, 2.45]) {
           tmp.rotation.set(0, horiz ? 0 : Math.PI / 2, 0);
-          tmp.position.set(mx, y, mz);
+          tmp.position.set(mx, y + (terrain ? terrain(cg.x, cg.z) : 0), mz);
           tmp.scale.set(len, 0.09, 0.09);
           tmp.updateMatrix();
           rails.current.setMatrixAt(i++, tmp.matrix);
@@ -2217,18 +2217,18 @@ function PoliceStations() {
   });
   return (
     <>
-      {POLICE_STATIONS.map((st, i) => {
+      {stations.map((st, i) => {
         const cg = stationCage(st);
         const g = stationGate(st);
         const s = signs[i];
         return (
-          <group key={i}>
+          <group key={i} position-y={terrain ? terrain(st.x, st.z) : 0}>
             {/* gate asphalt pad where the van parks */}
             <mesh rotation-x={-Math.PI / 2} position={[g.x, 0.05, g.z]}>
               <circleGeometry args={[3.6, 20]} />
               <meshLambertMaterial color="#3f3f47" />
             </mesh>
-            {/* rooftop beacon */}
+            {terrain && (<><mesh position={[st.x, 5.3, st.z]}><cylinderGeometry args={[0.22, 0.3, 10.6, 8]} /><meshLambertMaterial color="#3a3f46" /></mesh><mesh rotation-x={-Math.PI / 2} position={[st.x, 0.05, st.z]}><circleGeometry args={[5, 24]} /><meshLambertMaterial color="#3f3f47" /></mesh></>)}            {/* rooftop beacon */}
             <mesh position={[st.x, 10.6, st.z]} material={beaconMat}>
               <sphereGeometry args={[0.42, 10, 8]} />
             </mesh>
@@ -2251,7 +2251,7 @@ function PoliceStations() {
           </group>
         );
       })}
-      <instancedMesh ref={rails} args={[undefined, undefined, POLICE_STATIONS.length * 8]}>
+      <instancedMesh ref={rails} args={[undefined, undefined, stations.length * 8]}>
         <boxGeometry />
         <meshLambertMaterial color="#7a86a0" />
       </instancedMesh>
@@ -2333,7 +2333,7 @@ function dressCruiser(rig: VanRig) {
   rig.tag.position.y = 2.55;
 }
 
-function PoliceVans({ engine }: { engine: GameEngine }) {
+export function PoliceVans({ engine, terrain }: { engine: GameEngine; terrain?: (x: number, z: number) => number }) {
   const vVer = useVehicles(); // re-render when the cruiser GLB lands
   const rigs = useMemo(() => engine.vans.map(() => buildPoliceVan()), [engine]);
   useEffect(() => {
