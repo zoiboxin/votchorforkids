@@ -1560,6 +1560,11 @@ const FX_LOOK: Record<string, FxLook> = {
   coin: { pal: ["#ffd23f", "#ffe680", "#f5a623", "#fff3b0"], n: 20, sp: [0.8, 2.8], vy: [3, 6], g: 12, life: [0.6, 1.1], size: 0.17, drag: 0.98 },
   smoke: { pal: ["#2b2b2e", "#3d3d42", "#55555b", "#6b6b72"], n: 14, sp: [0.2, 1.1], vy: [0.9, 2.2], g: -1.6, life: [1.3, 2.4], size: 0.55, drag: 0.95 },
   debris: { pal: ["#4a4d54", "#8b9097", "#c9ced6", "#9fd3ff", "#2a2c30"], n: 16, sp: [2, 6.5], vy: [2, 6.5], g: 15, life: [0.6, 1.1], size: 0.13, drag: 0.98 },
+  p_sonic: { pal: ["#ffffff", "#7ff3ff", "#2fd0ff", "#c8fbff"], n: 54, sp: [3, 8], vy: [0.5, 3], g: 1, life: [0.5, 1.0], size: 0.1, drag: 0.93 },
+  p_jump: { pal: ["#b6ff5a", "#ffe44a", "#6bff8a", "#ffffff"], n: 46, sp: [0.8, 3], vy: [3, 7], g: 6, life: [0.7, 1.3], size: 0.13, drag: 0.97 },
+  p_blink: { pal: ["#d28bff", "#8f5bff", "#ffffff", "#ff7bf0"], n: 58, sp: [0.5, 4], vy: [0.5, 4], g: -1.5, life: [0.6, 1.3], size: 0.11, drag: 0.94 },
+  p_morph: { pal: ["#ff9ad0", "#ffd166", "#9affc8", "#ffffff"], n: 54, sp: [1, 4], vy: [1.5, 5], g: -0.6, life: [0.8, 1.6], size: 0.14, drag: 0.95 },
+  p_magnet: { pal: ["#4aa8ff", "#ff4a5a", "#ffffff", "#9cc9ff"], n: 50, sp: [2, 5.5], vy: [0.5, 3], g: 0.5, life: [0.8, 1.4], size: 0.11, drag: 0.9 },
   leaf: { pal: ["#5aa348", "#2f9e55", "#8ac26a", "#a97b4f"], n: 16, sp: [0.6, 2], vy: [1, 3], g: 3.5, life: [1, 1.8], size: 0.24, drag: 0.96 },
 };
 const N_SPLAT = 40;

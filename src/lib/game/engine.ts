@@ -428,7 +428,7 @@ export interface CoastCar {
 /** 🎇 world FX — confetti = physical chips (harvest/hits), soul = a rising wisp
  *  burst that plays when a beast of the night is CUT DOWN (the kill finisher) */
 /** `kind` (optional) picks a purpose-built particle look in Entities.Confetti; without it the legacy hue → palette guess applies */
-export type FxKind = "blood" | "ichor" | "spark" | "dust" | "power" | "coin" | "leaf" | "smoke" | "debris";
+export type FxKind = "blood" | "ichor" | "spark" | "dust" | "power" | "coin" | "leaf" | "smoke" | "debris" | "p_sonic" | "p_jump" | "p_blink" | "p_morph" | "p_magnet";
 export interface Fx { type: "confetti" | "soul"; x: number; y: number; z: number; hue: number; kind?: FxKind; /** 0..1 intensity (default 0.5) */ power?: number }
 
 /** 🚗🚶 the fields any walkable soul carries into the shared knockdown system —
@@ -4183,10 +4183,16 @@ export class GameEngine {
     this.powerPockets.push(def); // the gem waits here until usePower() unleashes it
     const d = POWERS[def];
     sfx.powerUp();
-    this.fxQueue.push({ type: "confetti", x, y: 1.3, z, hue: Math.random() });
+    this.fxQueue.push({ type: "confetti", x, y: 1.3, z, hue: 0.75, kind: "power", power: 0.8 });
     this.toast(`${d.emoji} ${d.name} collected! (${this.powerPockets.length}/${POWER_CARRY} pocketed) — press G to unleash the first, or tap its ✨ slot.`, "good");
   }
 
+  /** ✨ a power fires or fades — a burst in that power's own colours, two bursts at head and boots height */
+  private powerFx(kind: PowerKind, x: number, z: number, power = 0.8): void {
+    const k = ("p_" + kind) as FxKind;
+    this.fxQueue.push({ type: "confetti", x, y: 0.4, z, hue: 0.6, kind: k, power });
+    this.fxQueue.push({ type: "confetti", x, y: 1.6, z, hue: 0.6, kind: k, power: power * 0.6 });
+  }
   /** Activate a collected gem — called by usePowerAt() when the PLAYER picks the moment. */
   private activatePower(def: number, x: number, z: number) {
     const d = POWERS[def];
@@ -4206,7 +4212,7 @@ export class GameEngine {
     else if (d.kind === "sonic") sfx.zip();
     else if (d.kind === "jump") sfx.boing();
     else if (d.kind === "magnet") sfx.magnet();
-    this.fxQueue.push({ type: "confetti", x, y: 1.3, z, hue: Math.random() });
+    this.powerFx(d.kind, x, z);
     this.toast(d.msg, "good");
     if (replaced) this.toast(`${replaced.emoji} ${replaced.name} cut short — one power runs at a time!`, "info");
     // fresh animal scent confuses the police — any hunt on us instantly breaks off
@@ -7737,6 +7743,7 @@ export class GameEngine {
         const was = this.activePower;
         this.activePower = null;
         this.morphKind = null;
+        this.powerFx(was, this.player.x, this.player.z, 0.3);
         this.toast(was === "morph" ? "🐒 Morph faded — you're a kid again!" : "✨ Your super power faded away.", "info");
       }
     }
