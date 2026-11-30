@@ -9,11 +9,11 @@ Rules: one branch per step group, each step committed separately, verify with `t
 |---|------|--------|
 | 1 | Typed FX kinds (blood, ichor, spark, dust, power, coin) with their own palette, gravity and size, replacing hue guessing. Persistent ground blood splats. | done (verified in browser: blood+ichor ground stains; sizes tuned) |
 | 2 | Landing: dust/snow burst + heavier land sound scaled by fall speed. Fall damage above a safe speed (not on chute). Hard-land stagger. | done (fall damage verified: -8 → 0hp, -13 → 15, -17 → 35, -22 → 60) |
-| 3 | Car crash: debris + smoke on hard hits, scrape sparks, tiered crash sounds (light/medium/heavy), horn/engine pass. | todo |
-| 4 | Trees: tilt-and-fall animation + wood chips + thud sound. Stump left behind. Same pass for rocks (stone chips). | todo |
-| 5 | Power pickups: per-power visual burst + rising glow matching the existing sound. | todo |
-| 6 | Sound pass: layered impacts (flesh hit, wood, stone, glass), footsteps by surface (snow in S1), UI. Volume balance. | todo |
-| 7 | Multiplayer pass: two browser sessions on `:81`, compare effects/sounds/hits seen by each, fix desyncs. | todo |
+| 3 | Car crash: debris + smoke on hard hits, scrape sparks, tiered crash sounds (light/medium/heavy), horn/engine pass. | done: speed-tiered wall/car impacts (sparks, debris, smoke), grind sparks, carCrash sound; visuals not seen (headless GPU) |
+| 4 | Trees: tilt-and-fall animation + wood chips + thud sound. Stump left behind. Same pass for rocks (stone chips). | done: leaf/snow shake per hit, crack on fell, landing thud + crown burst, MP chop sounds only within 50u (tumble already existed) |
+| 5 | Power pickups: per-power visual burst + rising glow matching the existing sound. | done: pickup burst + per-power colour bursts on activate/expire |
+| 6 | Sound pass: layered impacts (flesh hit, wood, stone, glass), footsteps by surface (snow in S1), UI. Volume balance. | partial: layered hit sounds (knuckle snap/chest thump on punch, squelch/thump on claw), landHard, carCrash, grind, treeCrack/Thud. Not done: surface footsteps review, volume balance |
+| 7 | Multiplayer pass: two browser sessions on `:81`, compare effects/sounds/hits seen by each, fix desyncs. | partial, verified with 2 browsers on :81 (host + join by code, both in match, each sees 2 souls): tree felled on A felled on B within 3.5s; remote player position matches. Not yet checked: hit/blood fx and car crash on the other client |
 | 8 | "Home" (needs definition from owner) and building destruction (large, optional). | blocked |
 | 9 | New-story pass: copy/toasts/intro that still say kids/"street fight/punch" tone. | todo |
 

@@ -399,7 +399,7 @@ export const sfx = {
   // 😮💨 pant — fast breath when stamina is gone
   pant: () => { noise(0.22, 0.07, 1400, 0, false, "bandpass", 0.8, 700); noise(0.2, 0.06, 1200, 0.3, false, "bandpass", 0.8, 600); },
   // 🥊 punch / body blow — fleshy thud
-  punch: () => { tone(130, 0.1, "sine", 0.4, 60); noise(0.07, 0.2, 500, 0, false, "lowpass", 0.7); },
+  punch: () => { tone(130, 0.1, "sine", 0.4, 60); noise(0.07, 0.2, 500, 0, false, "lowpass", 0.7); noise(0.03, 0.12, 2800, 0.005, false, "highpass"); tone(78, 0.14, "sine", 0.3, 44, 0.01); }, // + knuckle snap + chest thump
   // 😣 player takes damage
   hurt: () => { tone(330, 0.16, "sawtooth", 0.24, 170, 0, false); tone(200, 0.2, "square", 0.12, 110, 0.05); noise(0.1, 0.14, 700); },
   // 🛞 tyre skid
@@ -478,7 +478,7 @@ export const sfx = {
   // a weapon swings through air
   swing: () => noise(0.1, 0.14, 1300),
   // blade/claw connects
-  stab: () => { tone(260, 0.08, "sawtooth", 0.34, 110); noise(0.07, 0.22, 800); tone(130, 0.09, "sine", 0.22, 70, 0.01); },
+  stab: () => { tone(260, 0.08, "sawtooth", 0.34, 110); noise(0.07, 0.22, 800); tone(130, 0.09, "sine", 0.22, 70, 0.01); noise(0.14, 0.15, 900, 0.03, false, "bandpass", 2.2, 450); tone(88, 0.13, "sine", 0.3, 48, 0.02); }, // + wet squelch + body thump
   // long distant wolf howl at dusk
   howl: () => { tone(240, 0.9, "sine", 0.24, 400); tone(380, 0.8, "sine", 0.14, 240, 0.35); noise(0.7, 0.05, 300, 0.1); },
   // dissonant possession sting — the spirit picks its host
