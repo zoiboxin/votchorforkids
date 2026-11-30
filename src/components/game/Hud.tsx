@@ -381,7 +381,7 @@ function drawWorldMap(c: CanvasRenderingContext2D, S: number, engine: GameEngine
   if (!mini) {
     // 7 Nights: the crew — each survivor in their color; the fallen leave a dark-red ✕ where they died
     for (const cm of engine.crew) {
-      if (cm.alive) dot(cm.x, cm.z, 2.7 * U, cm.color, 0.95);
+      if (cm.alive) { if (!cm.drop || cm.drop.ph !== "ship") dot(cm.drop ? cm.drop.x : cm.x, cm.drop ? cm.drop.z : cm.z, 2.7 * U, cm.color, 0.95); }
       else {
         const dx = S / 2 + cm.deathX * K, dz = S / 2 + cm.deathZ * K;
         c.strokeStyle = "#7f1d1d";

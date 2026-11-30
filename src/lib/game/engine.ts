@@ -1,6 +1,6 @@
 import {
   AGE_STATS, ANIMAL_SET, BALLOT, BLINK_CD, BLINK_DIST, BUST_CARRY_BONUS, BUST_POINTS, BUST_TARGET, CARRY_RADIUS, CAR_ACCEL, CAR_BRAKE, CAR_COAST, CAR_COAST_FRICTION, CAR_ENTER_R, CAR_HIT_CD, CAR_HIT_MIN_CLOSING, CAR_HIT_TRANSFER, CAR_REV_SPEED, CAR_ROOF_TOP, CAR_SLIDE_FRICTION, CAR_SPIN_FRICTION, CAR_STEER, CIV_COP_CD, CIV_DETECT, CIV_DETAIN_S, CIV_FLEE_MULT, CIV_JAIL_S,
-  CHUTE_ALT, CHUTE_AUTO_ALT, CHUTE_FLARE_H, CHUTE_FLARE_VY, CHUTE_MIN_FALL_S, CHUTE_DRIFT, CHUTE_VY, DROP_SPEED,
+  CHUTE_ALT, CHUTE_AUTO_ALT, CHUTE_FLARE_H, CHUTE_FLARE_VY, CHUTE_MIN_FALL_S, CHUTE_DRIFT, CHUTE_VY, DROP_SPEED, BOT_DROP_REACH, BOT_FALL_DRIFT,
   CIVIL_NAMES, CIVILIAN_COUNT, CONFISCATE_FINE, DAY_SECONDS,
   DELIVER_RADIUS, DETECT_BASE, DETECT_CARRY_BONUS, DETECT_STAR_BONUS, DETAIN_SECONDS, DROP_SCATTER,
   ESCAPE_LOST_S, FLIP_S, GRAVITY, GRAVEYARD, HAUL_CAMP_R, HEARSE_GUARD_COUNT_MAX, HEARSE_GUARD_COUNT_MIN, HEARSE_GUARD_DMG, HEARSE_GUARD_HP, HEARSE_GUARD_HOME_R, HEARSE_GUARD_LEASH, HEARSE_GUARD_SPEED, HEARSE_HOARD, HEARSE_TYPE, HURT_FLASH_S, ITEMS, INV_SLOTS, INV_STACK, ITEM_COUNT,
@@ -198,6 +198,8 @@ export interface Zombie extends SteerMemory {
 
 /* ---------------- 7 Nights: survivors, tools & builds ---------------- */
 /** One of the 7 fellow "players" who joined the 7 nights. */
+/** 🪂 a bot's skydive (visual state; its simulated body waits parked on the landing spot) */
+export interface BotDrop { ph: "ship" | "fall" | "chute"; /** route distance where it jumps */ ju: number; x: number; z: number; y: number; vx: number; vz: number; vy: number; face: number; t: number }
 export interface Crew extends SteerMemory {
   id: number; name: string; color: string; colorName: string; look: Appearance;
   x: number; z: number; vx: number; vz: number; face: number;
@@ -214,6 +216,8 @@ export interface Crew extends SteerMemory {
   clue: string;
   /** true once the player inspected the body */
   inspected: boolean;
+  /** 🪂 set while this bot is still riding the dropship or skydiving */
+  drop?: BotDrop;
   /** 🌐 true when a REAL player took over this bot's seat (100-seat contest:
    *  every real player beyond the host frees one bot's chair — total stays 100) */
   replaced?: boolean;
@@ -2029,7 +2033,7 @@ export class GameEngine {
   /** Every living soul the free cam can hop to (bots + real remote players). */
   private specTargets(): { key: string; x: number; z: number; name: string }[] {
     const out: { key: string; x: number; z: number; name: string }[] = [];
-    for (const c of this.crew) if (c.alive) out.push({ key: `c${c.id}`, x: c.x, z: c.z, name: c.name });
+    for (const c of this.crew) if (c.alive && !c.drop) out.push({ key: `c${c.id}`, x: c.x, z: c.z, name: c.name });
     for (const r of this.remotes) if (r.alive) out.push({ key: `r${r.slot}`, x: r.x, z: r.z, name: r.name });
     return out;
   }
@@ -2393,6 +2397,7 @@ export class GameEngine {
     if (!this.deployPath) this.rollDropPath();
     this.deploy = { phase: "ship", vy: 0, jumped: false };
     this.shipU = 0;
+    this.planBotDrops(); // every contestant rides the ship too, and jumps at their own point on the route
     {
       const pose = this.deployShipPose()!;
       this.player.x = pose.x; this.player.z = pose.z; this.player.y = pose.y;
@@ -2946,7 +2951,7 @@ export class GameEngine {
     }
     if (!best) {
       for (const c of this.crew) {
-        if (!c.alive) continue;
+        if (!c.alive || c.drop) continue;
         const dd = dist2(this.player.x, this.player.z, c.x, c.z);
         if (dd < bd) { bd = dd; best = { kind: "crew", name: c.name }; }
       }
@@ -4374,6 +4379,78 @@ export class GameEngine {
    *  the old 15…87u rings that stacked the full lobby on ~5% of the map. Same
    *  names & colors every run, so the accusation mystery stays learnable. Shirt
    *  color = identity. */
+  /* ---------------- 🪂 BOTS JUMP TOO ----------------
+   * Every contestant rides the same dropship as you. Each bot gets a deterministic jump point on the flight line
+   * (near the spot it was going to stand on) and a landing spot within glide reach of it. While a bot is in the
+   * sky (`drop`) its simulated body is parked, inert, on that landing spot; only the renderer shows the ride, the
+   * dive and the canopy (c.drop.x/y/z). On touchdown `drop` clears and the normal bot brain takes over there. */
+  private planBotDrops() {
+    const path = this.deployPath;
+    if (!path || this.mode !== "match") return;
+    const L = this.shipPathLen();
+    const len = Math.hypot(path.x1 - path.x0, path.z1 - path.z0) || 1;
+    const dx = (path.x1 - path.x0) / len, dz = (path.z1 - path.z0) / len;
+    const rng = mulberry32((((this.rngSeed ?? 1337) ^ 0x5bd1e995) >>> 0) + 91);
+    for (const c of this.crew) {
+      if (!c.alive || c.replaced) { c.drop = undefined; continue; }
+      const u = (c.x - path.x0) * dx + (c.z - path.z0) * dz;       // where along the route their spot lies
+      const ju = Math.min(L * 0.985, Math.max(L * 0.06, u - (25 + rng() * 45)));
+      const jx = path.x0 + dx * ju, jz = path.z0 + dz * ju;
+      const dist = Math.hypot(c.x - jx, c.z - jz);
+      if (dist > BOT_DROP_REACH) {
+        // too far off the line to glide to: land on the nearest free ground within reach
+        const k = BOT_DROP_REACH / dist;
+        const s = this.spotAround(rng, jx + (c.x - jx) * k, jz + (c.z - jz) * k, 0, 14);
+        c.x = s.x; c.z = s.z; c.tx = s.x; c.tz = s.z;
+      }
+      c.drop = { ph: "ship", ju, x: jx, z: jz, y: this.M.dropAlt, vx: 0, vz: 0, vy: 0, face: Math.atan2(dx, dz), t: 0 };
+    }
+  }
+  private stepBotDrops(dt: number) {
+    const path = this.deployPath;
+    if (!path) return;
+    const len = Math.hypot(path.x1 - path.x0, path.z1 - path.z0) || 1;
+    const dx = (path.x1 - path.x0) / len, dz = (path.z1 - path.z0) / len;
+    for (const c of this.crew) {
+      const d = c.drop;
+      if (!d) continue;
+      // nobody carries a skydive into the night: at dusk everyone left in the sky is set down on their spot
+      if (!c.alive || c.replaced || (this.phase !== "day" && this.phase !== "dawn")) { c.drop = undefined; continue; }
+      if (d.ph === "ship") {
+        if (this.shipU < d.ju) continue;                        // still aboard — the ship is what you see
+        d.ph = "fall"; d.vy = -5; d.t = 0;
+        d.vx = dx * DROP_SPEED * 0.45; d.vz = dz * DROP_SPEED * 0.45;
+      }
+      d.t += dt;
+      const ground = this.M.terrain(d.x, d.z);
+      const agl = d.y - ground;
+      const tx = c.x - d.x, tz = c.z - d.z;
+      const dist = Math.hypot(tx, tz);
+      const top = d.ph === "fall" ? BOT_FALL_DRIFT : CHUTE_DRIFT + 2.5;
+      const want = Math.min(top, dist * 1.5 + 1.5);
+      const k = Math.min(1, dt * (d.ph === "fall" ? 2.2 : 3.6));
+      const gx = dist > 0.5 ? (tx / dist) * want : 0, gz = dist > 0.5 ? (tz / dist) * want : 0;
+      d.vx += (gx - d.vx) * k; d.vz += (gz - d.vz) * k;
+      d.x += d.vx * dt; d.z += d.vz * dt;
+      if (d.ph === "fall") {
+        d.vy = Math.max(-FREEFALL_VMAX, d.vy - GRAVITY * dt * 1.35);
+        // open late, but early enough that the remaining glide still reaches the landing spot (or at the safe height)
+        const reachLeft = (CHUTE_DRIFT + 2.5) * (Math.max(0, agl) / CHUTE_VY);
+        if (d.t > 0.5 && (agl <= CHUTE_AUTO_ALT || dist >= reachLeft * 0.9)) { d.ph = "chute"; d.t = 0; }
+      } else {
+        const flare = Math.min(1, Math.max(0, agl) / CHUTE_FLARE_H);
+        d.vy += (-(CHUTE_FLARE_VY + (CHUTE_VY - CHUTE_FLARE_VY) * flare) - d.vy) * Math.min(1, dt * 2.6);
+      }
+      d.y += d.vy * dt;
+      if (Math.hypot(d.vx, d.vz) > 1.5) d.face = Math.atan2(d.vx, d.vz);
+      if (d.y <= ground + 0.02) {
+        // touchdown: the body is already parked on its landing spot — hand it to the bot brain
+        c.face = d.face;
+        c.drop = undefined;
+        if (dist2(c.x, c.z, this.player.x, this.player.z) < 90 * 90) this.fxQueue.push({ type: "confetti", x: c.x, y: ground + 0.2, z: c.z, hue: 0.6, kind: "dust", power: 0.3 });
+      }
+    }
+  }
   private spawnCrew() {
     const spots = scatterSpots(this.rnd, this.world, CREW_COUNT, 14, this.M.cityR - 14, BOT_SPAWN_GAP);
     for (let i = 0; i < CREW_COUNT; i++) {
@@ -5118,6 +5195,7 @@ export class GameEngine {
     for (let i = 0; i < this.crew.length; i++) {
       const c = this.crew[i];
       if (!c.alive) { c.deathT = (c.deathT ?? 0) + dt; continue; } // ⏱️ the corpse choreography clock runs
+      if (c.drop) { c.phase += dt; continue; } // still in the sky: the dive is stepped in stepBotDrops
       c.phase += dt;
       c.touchCd = Math.max(0, c.touchCd - dt);
       c.boostT = Math.max(0, (c.boostT ?? 0) - dt); // ⚡ gem rush decays in real time
@@ -6257,7 +6335,7 @@ export class GameEngine {
       // contestants (never the one driving — the cab protects its driver)
       for (let ci = 0; ci < this.crew.length; ci++) {
         const c = this.crew[ci];
-        if (!c.alive || c.drive || (c.downT ?? 0) > 0) continue;
+        if (!c.alive || c.drop || c.drive || (c.downT ?? 0) > 0) continue;
         if (dist2(c.x, c.z, mv.x, mv.z) < 10 * 10) {
           const alive = strike(c, 0.5);
           if (!alive) { this.killCrew(ci, false, -1, false, mv.you); this.reportCrime("murder", c.x, c.z); }
@@ -6598,7 +6676,7 @@ export class GameEngine {
       let bi = -1, bd = 2.2 * 2.2;
       for (let i = 0; i < this.crew.length; i++) {
         const c = this.crew[i];
-        if (!c.alive) continue;
+        if (!c.alive || c.drop) continue;
         const d = dist2(p.x, p.z, c.x, c.z);
         if (d < bd) { bd = d; bi = i; }
       }
@@ -6678,7 +6756,7 @@ export class GameEngine {
     let hi = -1, hd = ATTACK_RANGE * reach * (ATTACK_RANGE * reach);
     for (let i = 0; i < this.crew.length; i++) {
       const c = this.crew[i];
-      if (!c.alive || c.mode !== "possessed") continue;
+      if (!c.alive || c.drop || c.mode !== "possessed") continue;
       const d = dist2(p.x, p.z, c.x, c.z);
       if (d < hd) { hd = d; hi = i; }
     }
@@ -6825,7 +6903,7 @@ export class GameEngine {
     let innHit = -1, innD = 2.3 * reach * (2.3 * reach);
     for (let i = 0; i < this.crew.length; i++) {
       const c = this.crew[i];
-      if (!c.alive || c.mode === "possessed") continue;
+      if (!c.alive || c.drop || c.mode === "possessed") continue;
       const d = dist2(p.x, p.z, c.x, c.z);
       if (d < innD) { innD = d; innHit = i; }
     }
@@ -7058,7 +7136,7 @@ export class GameEngine {
     const cands: { kind: "crew" | "civ" | "remote" | "you" | "cop"; ci: number; civ: Npc | null; slot: number; w: number }[] = [];
     for (let ci = 0; ci < this.crew.length; ci++) {
       const c = this.crew[ci];
-      if (ci === o.excludeCi || !c.alive || c.zombieTonight || c.mode === "possessed") continue;
+      if (ci === o.excludeCi || !c.alive || c.drop || c.zombieTonight || c.mode === "possessed") continue;
       if (avoid !== undefined && c.id === avoid) continue; // 🧱 walled-in prey — skip
       const d2 = dist2(self.x, self.z, c.x, c.z);
       if (d2 > sniff2) continue;
@@ -7288,7 +7366,7 @@ export class GameEngine {
   private nearestCrewAlive(maxD: number): Crew | null {
     let best: Crew | null = null, bd = maxD * maxD;
     for (const c of this.crew) {
-      if (!c.alive) continue;
+      if (!c.alive || c.drop) continue;
       const d = dist2(this.player.x, this.player.z, c.x, c.z);
       if (d < bd) { bd = d; best = c; }
     }
@@ -7774,7 +7852,7 @@ export class GameEngine {
       // already knock them flat via carVsPeds)
       if (t.spCur * t.r < PED_HIT_MIN_SPD) {
         for (const c of this.crew) {
-          if (!c.alive || c.drive) continue;
+          if (!c.alive || c.drop || c.drive) continue;
           for (const off of [tax, -tax]) {
             const cx = t.x + fx * off, cz = t.z + fz * off;
             const dx = c.x - cx, dz = c.z - cz, rr = taxR + 0.45;
@@ -8356,6 +8434,7 @@ export class GameEngine {
     }
 
     /* --- 👥 7Nights: the crew — wander by day, hide at dusk, hunt when possessed --- */
+    this.stepBotDrops(dt);
     this.stepCrew(dt);
 
     // 🤖🧱 crew separation — foragers & shelter-seekers fan out instead of
@@ -8363,9 +8442,9 @@ export class GameEngine {
     {
       const squished: Crew[] = [];
       for (let i = 0; i < this.crew.length; i++) {
-        const a = this.crew[i]; if (!a.alive) continue;
+        const a = this.crew[i]; if (!a.alive || a.drop) continue;
         for (let j = i + 1; j < this.crew.length; j++) {
-          const b = this.crew[j]; if (!b.alive) continue;
+          const b = this.crew[j]; if (!b.alive || b.drop) continue;
           const dx = b.x - a.x, dz = b.z - a.z, d = Math.hypot(dx, dz);
           if (d > 1.25 || d < 1e-4) continue;
           const push = (1.25 - d) * 3.2 * dt;
@@ -9040,7 +9119,7 @@ export class GameEngine {
           let mx = 0, mz = 0, md2 = 26 * 26, mCrew = -1, mCiv: Npc | null = null;
           for (let ci = 0; ci < this.crew.length; ci++) {
             const cc = this.crew[ci];
-            if (!cc.alive) continue;
+            if (!cc.alive || cc.drop) continue;
             const d = dist2(an.x, an.z, cc.x, cc.z);
             if (d < md2) { md2 = d; mx = cc.x; mz = cc.z; mCrew = ci; mCiv = null; }
           }

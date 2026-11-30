@@ -6,7 +6,7 @@ import { useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
 import {
   ANIMAL_SET, ATTACK_CD, CAP_COLORS, CIVIL_NAMES, FAINT_S, FLIP_S, HAIR_COLORS, HAIR_STYLES, ITEMS, ITEM_COUNT, LAND_SQUASH_S, MAGNET_RADIUS, MORPH_ANIMALS, PANTS_COLORS, POWERS, ROCK_BREAK_S, SHIRT_COLORS, SKIN_TONES, TOOLS,
-  TOTAL_VOTES, TREE_FALL_S, ZONE_WALL_H, FARM_RADIUS, JUNGLE_RADIUS, WILDLIFE, DROP_ALT, isBikeType, normalizeAppearance, type AnimalKind, type Appearance, type Zone,
+  TOTAL_VOTES, TREE_FALL_S, ZONE_WALL_H, FARM_RADIUS, JUNGLE_RADIUS, WILDLIFE, DROP_ALT, BOT_FALL_DRIFT, isBikeType, normalizeAppearance, type AnimalKind, type Appearance, type Zone,
 } from "@/lib/game/constants";
 import { preloadModels, onModelsReady, spawnModel } from "@/lib/game/models";
 import type { GameEngine } from "@/lib/game/engine";
@@ -1760,17 +1760,23 @@ export function CrewRig({ engine }: { engine: GameEngine }) {
       return { mesh, blood, tag };
     });
   }, [engine]);
+  // 🪂 parafoils of bots under canopy: built lazily, one per bot that is actually seen
+  const canopies = useMemo(() => ({ root: new THREE.Group(), map: new Map<number, THREE.Group>(), last: performance.now() }), [engine]);
 
   useFrame((s) => {
     const t = engine.elapsed;
     const cam = s.camera.position;
     // 🌙 names hide at dusk & night — identify by CLOTH COLOR, not tags
     const namesHidden = engine.phase === "dusk" || engine.phase === "night";
+    const nowMs = performance.now();
+    const dtc = Math.min(0.05, Math.max(0.001, (nowMs - canopies.last) / 1000));
+    canopies.last = nowMs;
     engine.crew.forEach((c, i) => {
       const v = views[i];
       if (!v) return;
-      const dx = (c.alive ? c.x : c.deathX) - cam.x;
-      const dz = (c.alive ? c.z : c.deathZ) - cam.z;
+      const dr = c.alive ? c.drop : undefined; // 🪂 still riding the ship / skydiving
+      const dx = (dr ? dr.x : c.alive ? c.x : c.deathX) - cam.x;
+      const dz = (dr ? dr.z : c.alive ? c.z : c.deathZ) - cam.z;
       const d2 = dx * dx + dz * dz;
       const near = d2 < CULL_SQ;
       // 🧟 a TURNED contestant at night is walking the dirt as their zombie —
@@ -1786,6 +1792,30 @@ export function CrewRig({ engine }: { engine: GameEngine }) {
           0.75 * Math.min(1, (dTb - 0.35) / 0.6) * (1 - Math.max(0, (dTb - CORPSE_LIE_S) / CORPSE_SINK_S));
       }
       // 🚗 behind the wheel — the car body IS their body now
+      if (dr) {
+        // 🪂 aboard the ship the body is hidden (the ship is what you see); then a belly-to-earth dive, then the canopy
+        if (dr.ph === "ship" || !near) { v.mesh.visible = false; if (v.tag) v.tag.visible = false; return; }
+        v.mesh.visible = true;
+        v.mesh.position.set(dr.x, dr.y, dr.z);
+        let df = dr.face - v.mesh.rotation.y;
+        df = Math.atan2(Math.sin(df), Math.cos(df));
+        v.mesh.rotation.y += df * 0.2;
+        v.mesh.rotation.x = 0; v.mesh.rotation.z = 0;
+        const hs = Math.hypot(dr.vx, dr.vz);
+        poseCharacter(v.mesh, 0, t, {
+          phase: c.phase,
+          skydive: dr.ph === "fall" ? { fw: Math.min(1, hs / BOT_FALL_DRIFT), bk: 0 } : undefined,
+          chute: dr.ph === "chute" ? { bk: 0 } : undefined,
+        });
+        if (v.tag) v.tag.visible = false;
+        let cg = canopies.map.get(i);
+        if (dr.ph === "chute") {
+          if (!cg) { cg = makeParafoil(); canopies.map.set(i, cg); canopies.root.add(cg); }
+          poseParafoil(cg, true, dr.x, dr.y, dr.z, dr.face, t, dtc);
+          cg.userData.seen = nowMs;
+        }
+        return;
+      }
       if (!near || turned || (c.alive && c.drive)) {
         v.mesh.visible = false;
         return;
@@ -1854,9 +1884,12 @@ export function CrewRig({ engine }: { engine: GameEngine }) {
         }
       }
     });
+    // canopies of bots that landed, died or left view this frame fold away
+    for (const g of canopies.map.values()) if (g.visible && g.userData.seen !== nowMs) poseParafoil(g, false, 0, 0, 0, 0, t, dtc);
   });
   return (
     <>
+      <primitive object={canopies.root} />
       {views.flatMap((v, i) => [
         <primitive object={v.mesh} key={`c${i}`} />,
         <primitive object={v.blood} key={`cl${i}`} visible={false} />,
