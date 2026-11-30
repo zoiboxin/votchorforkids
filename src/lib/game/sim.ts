@@ -1,6 +1,7 @@
 import { AGE_STATS, COYOTE_S, DAY_SECONDS, DOUBLE_JUMP_VY, GRAVITY, MOUNTAIN_INNER, SPRINT_MULT, WALL_RADIUS, type AgeGroup } from "./constants";
 import { clamp } from "./rng";
 import { resolve, standTopAt, terrainHeight, type World } from "./worldgen";
+import { findPath } from "./navgrid";
 
 export interface Body {
   x: number; y: number; z: number; vx: number; vy: number; vz: number;
@@ -59,7 +60,9 @@ export function stepBody(
     0, maxSt,
   );
   // slightly floatier steering while airborne — momentum keeps you committed
-  const k = Math.min(1, dt * (b.y > 0.05 ? 6.5 : 10));
+  // (grounded = last frame's contact, not y > 0 — season terrain rolls ±5 u and
+  // the old test gave every hillside walker the floaty mid-air steering)
+  const k = Math.min(1, dt * (!b.onGround && b.airT > 0.08 ? 6.5 : 10));
   b.vx += (dx * speed - b.vx) * k;
   b.vz += (dz * speed - b.vz) * k;
 
@@ -129,6 +132,7 @@ export interface SteerMemory {
   sideS?: number;                                   // persistent detour side (+1/-1)
   sideN?: number;                                   // detours in a row without progress
   blockT?: number;                                  // seconds spent grinding (callers read this)
+  pathPts?: { x: number; z: number }[]; pathI?: number; pathT?: number; pathGx?: number; pathGz?: number; // 🧭 navgrid detour
 }
 
 /** How much a wall/car eats a hop of `len` units from (x,z) toward (dx,dz):
@@ -156,7 +160,17 @@ export function stepNpc(
     b.blockT = Math.max(0, (b.blockT ?? 0) - dt * 2);
     return;
   }
-  let dx = rdx / rd, dz = rdz / rd;
+  // 🧭 navgrid detour: follow A* waypoints around whatever the whiskers couldn't beat
+  if (b.pathPts) {
+    b.pathT = (b.pathT ?? 0) - dt;
+    const wp = b.pathPts[b.pathI ?? 0];
+    if (!wp || b.pathT <= 0 || Math.hypot(tx - (b.pathGx ?? tx), tz - (b.pathGz ?? tz)) > 14) b.pathPts = undefined;
+    else if (Math.hypot(wp.x - b.x, wp.z - b.z) < 1.4) { b.pathI = (b.pathI ?? 0) + 1; if (b.pathI >= b.pathPts.length) b.pathPts = undefined; }
+  }
+  const rawTx = tx, rawTz = tz;
+  if (b.pathPts) { const wp = b.pathPts[b.pathI ?? 0]; tx = wp.x; tz = wp.z; }
+  const wdx = tx - b.x, wdz = tz - b.z, wd = Math.hypot(wdx, wdz) || 1;
+  let dx = wdx / wd, dz = wdz / wd;
   const want = speed;
 
   if ((b.sideT ?? 0) > 0) {
@@ -199,11 +213,15 @@ export function stepNpc(
     const moved = Math.hypot(b.x - (b.chkX ?? b.x), b.z - (b.chkZ ?? b.z));
     if (moved < Math.max(0.22, want * 0.2)) {
       b.blockT = (b.blockT ?? 0) + 0.45;
+      if (!b.pathPts && b.blockT >= 0.9) { // 🧭 whiskers lost twice running — ask the navgrid
+        const pts = findPath(world, b.x, b.z, rawTx, rawTz);
+        if (pts) { b.pathPts = pts; b.pathI = 0; b.pathT = 10; b.pathGx = rawTx; b.pathGz = rawTz; }
+      }
       b.sideN = (b.sideN ?? 0) + 1;
       if ((b.sideN ?? 0) % 3 === 0) b.sideS = -(b.sideS ?? (Math.random() < 0.5 ? 1 : -1)); // dead end? try the other side
       const s = b.sideS ?? 1;
       b.sideDx = dz * s; b.sideDz = -dx * s; // perpendicular to the intended heading
-      b.sideT = 0.55 + Math.min(0.5, (b.sideN ?? 0) * 0.12);
+      b.sideT = b.pathPts ? 0 : 0.55 + Math.min(0.5, (b.sideN ?? 0) * 0.12);
     } else {
       b.blockT = Math.max(0, (b.blockT ?? 0) - 0.9);
       if ((b.sideN ?? 0) > 0) b.sideN = (b.sideN ?? 0) - 1;
