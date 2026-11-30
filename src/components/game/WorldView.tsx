@@ -17,6 +17,7 @@ import { loadInsectKit, spawnInsectKit, type InsectKitKind } from "@/lib/game/in
 import { mulberry32, range } from "@/lib/game/rng";
 import { nightFactor } from "@/lib/game/sim";
 import { isKitType, kitWheelR, makeKitCar } from "@/lib/game/cars/kit";
+import { makeCarLamps, setHeadlightNight } from "./headlights";
 import { loadVehicle, preloadVehicles, spawnVehicle, useVehicles, vehicleReady, type VehicleKind } from "@/lib/game/glbVehicles";
 import { createAsset as createTruck } from "@/lib/game/cars/kit/ranger-pickup-truck-97057d.mjs";
 import type { GameEngine } from "@/lib/game/engine";
@@ -1352,12 +1353,6 @@ function RingTraffic({ engine, clockRef }: { engine: GameEngine; clockRef: React
  * frame. Parked cars sit static; bot-driven & traffic cars roll their wheels
  * by the distance covered; whatever the PLAYER drives also lights its beams
  * after dark (a shared additive material keeps the glow dirt-cheap). */
-const kitBeamMat = new THREE.MeshBasicMaterial({
-  color: "#ffedb0", transparent: true, opacity: 0, blending: THREE.AdditiveBlending,
-  depthWrite: false, side: THREE.DoubleSide,
-});
-const KIT_BEAM_LEN = 5.6; // matches the procedural fleet's beam reach
-
 interface KitRig {
   src: "park" | "traffic";
   i: number;
@@ -1365,7 +1360,7 @@ interface KitRig {
   obj: THREE.Group;
   wheels: THREE.Object3D[];
   steer: THREE.Object3D[];
-  beams: THREE.Mesh[];
+  beams: THREE.Object3D[]; // soft beams + lens glows (headlights.ts)
   spin: number;
   lastX: number;
   lastZ: number;
@@ -1377,20 +1372,8 @@ function KitCars({ engine, clockRef }: { engine: GameEngine; clockRef: React.Mut
     const build = (src: "park" | "traffic", i: number, t: number, c: number, x: number, z: number) => {
       const r = makeKitCar(t, c);
       if (!r) return;
-      // 🔆 two headlight cones poking from the nose — apex back at the lens,
-      // opening forward; parked cars keep them folded (engine off)
-      const box = new THREE.Box3().setFromObject(r.obj);
-      const nose = box.max.z;
-      const beams: THREE.Mesh[] = [];
-      const geo = new THREE.ConeGeometry(0.95, KIT_BEAM_LEN, 10, 1, true);
-      for (const s of [-1, 1]) {
-        const cone = new THREE.Mesh(geo, kitBeamMat);
-        cone.rotation.x = -Math.PI / 2; // apex (+Y) → -Z, opening forward
-        cone.position.set(s * box.max.x * 0.6, 0.72, nose + KIT_BEAM_LEN / 2 - 0.05);
-        cone.visible = false;
-        r.obj.add(cone);
-        beams.push(cone);
-      }
+      // 🔆 soft beams + glowing headlamp / tail-lamp lenses (parked cars keep them off — engine off)
+      const beams = makeCarLamps(r.obj);
       out.push({ src, i, t, obj: r.obj, wheels: r.wheels, steer: r.steer, beams, spin: 0, lastX: x, lastZ: z });
     };
     WORLD.cars.forEach((c, i) => { if (isKitType(c.t)) build("park", i, c.t, c.c, c.x, c.z); });
@@ -1402,7 +1385,7 @@ function KitCars({ engine, clockRef }: { engine: GameEngine; clockRef: React.Mut
     const dt = Math.min(0.05, Math.max(0.001, dtRaw));
     const d = engine.drive;
     const nf = nightFactor(clockRef.current);
-    kitBeamMat.opacity = Math.max(0, nf - 0.14) * 0.42; // same fade curve as beamFade
+    setHeadlightNight(nf);
     for (const k of rigs) {
       let x: number, z: number, rot: number, steerA = 0, lit = false;
       if (k.src === "park") {
@@ -2394,7 +2377,7 @@ interface GlbCarRig {
   obj: THREE.Group;
   wheels: THREE.Object3D[];
   wheelR: number;
-  beams: THREE.Mesh[];
+  beams: THREE.Object3D[];
   spin: number;
   lastX: number;
   lastZ: number;
@@ -2452,18 +2435,8 @@ function GlbCars({ engine, clockRef }: { engine: GameEngine; clockRef: React.Mut
         if (!r) return;
         root = r.root; wheels = r.wheels; wheelR = r.wheelR;
       }
-      // 🔆 two headlight cones poking from the nose — shared kit-fleet material
-      const box = new THREE.Box3().setFromObject(root);
-      const beams: THREE.Mesh[] = [];
-      const geo = new THREE.ConeGeometry(0.95, KIT_BEAM_LEN, 10, 1, true);
-      for (const s of [-1, 1]) {
-        const cone = new THREE.Mesh(geo, kitBeamMat);
-        cone.rotation.x = -Math.PI / 2;
-        cone.position.set(s * box.max.x * 0.6, 0.72, box.max.z + KIT_BEAM_LEN / 2 - 0.05);
-        cone.visible = false;
-        root.add(cone);
-        beams.push(cone);
-      }
+      // 🔆 soft beams + glowing lamp lenses — the same lamp kit the kit fleet uses
+      const beams = makeCarLamps(root);
       out.push({ src, i, obj: root, wheels, wheelR, beams, spin: 0, lastX: x, lastZ: z });
     };
     WORLD.cars.forEach((c, i) => {
@@ -2483,7 +2456,7 @@ function GlbCars({ engine, clockRef }: { engine: GameEngine; clockRef: React.Mut
     const dt = Math.min(0.05, Math.max(0.001, dtRaw));
     const d = engine.drive;
     const nf = nightFactor(clockRef.current);
-    kitBeamMat.opacity = Math.max(0, nf - 0.14) * 0.42;
+    setHeadlightNight(nf);
     for (const k of rigs) {
       let x: number, z: number, rot: number, lit = false;
       if (k.src === "park") {

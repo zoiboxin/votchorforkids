@@ -23,6 +23,7 @@ import { isKitType, kitWheelR, makeKitCar } from "@/lib/game/cars/kit";
 import { buildMountainGeometry, clearPeaks, HILL_COLS, ROCK_COLS, type Peak } from "@/lib/game/mountainShapes";
 import { mulberry32, range } from "@/lib/game/rng";
 import { snowIceMask, type SeasonWorld } from "@/lib/game/seasonWorld";
+import { makeCarLamps, setHeadlightNight } from "./headlights";
 import type { SeasonDef, SeasonPalette, FoliageKind } from "@/lib/game/seasons";
 
 /* ------------------------- environment ------------------------- */
@@ -1341,12 +1342,6 @@ function SeasonSigns({ world }: { world: SeasonWorld }) {
  * spin every frame). Beams share one additive material so after-dark headlights
  * cost nothing extra. */
 
-const seasonBeamMat = new THREE.MeshBasicMaterial({
-  color: "#ffedb0", transparent: true, opacity: 0, blending: THREE.AdditiveBlending,
-  depthWrite: false, side: THREE.DoubleSide,
-});
-const SEASON_BEAM_LEN = 5.6;
-
 interface SeasonCarRig {
   src: "park" | "traffic";
   i: number;
@@ -1354,7 +1349,7 @@ interface SeasonCarRig {
   obj: THREE.Group;
   wheels: THREE.Object3D[];
   steer: THREE.Object3D[];
-  beams: THREE.Mesh[];
+  beams: THREE.Object3D[]; // soft beams + lens glows (see headlights.ts)
   spin: number;
   lastX: number;
   lastZ: number;
@@ -1368,20 +1363,9 @@ function SeasonCars({ world, engine, clockRef }: { world: SeasonWorld; engine: G
     const build = (src: "park" | "traffic", i: number, t: number, c: number, x: number, z: number) => {
       const r = makeKitCar(t, c);
       if (!r) return;
-      // 🔆 two headlight cones poking from the nose — parked cars keep them
-      // folded (engine off), driven/traffic rides light them after dark
-      const box = new THREE.Box3().setFromObject(r.obj);
-      const nose = box.max.z;
-      const beams: THREE.Mesh[] = [];
-      const geo = new THREE.ConeGeometry(0.95, SEASON_BEAM_LEN, 10, 1, true);
-      for (const s of [-1, 1]) {
-        const cone = new THREE.Mesh(geo, seasonBeamMat);
-        cone.rotation.x = -Math.PI / 2;
-        cone.position.set(s * box.max.x * 0.6, 0.72, nose + SEASON_BEAM_LEN / 2 - 0.05);
-        cone.visible = false;
-        r.obj.add(cone);
-        beams.push(cone);
-      }
+      // 🔆 soft beams + glowing headlamp / tail-lamp lenses — parked cars keep them off (engine off),
+      // driven / traffic rides light them after dark
+      const beams = makeCarLamps(r.obj);
       out.push({ src, i, t, obj: r.obj, wheels: r.wheels, steer: r.steer, beams, spin: 0, lastX: x, lastZ: z, y: terrain(x, z) + 0.05 });
     };
     world.cars.forEach((c, i) => { if (isKitType(c.t)) build("park", i, c.t, c.c, c.x, c.z); });
@@ -1393,7 +1377,7 @@ function SeasonCars({ world, engine, clockRef }: { world: SeasonWorld; engine: G
     const dt = Math.min(0.05, Math.max(0.001, dtRaw));
     const d = engine.drive;
     const nf = nightFactor(clockRef.current);
-    seasonBeamMat.opacity = Math.max(0, nf - 0.14) * 0.42;
+    setHeadlightNight(nf);
     for (const k of rigs) {
       let x: number, z: number, rot: number, steerA = 0, lit = false, driven = false;
       if (k.src === "park") {
@@ -1448,6 +1432,55 @@ function SeasonCars({ world, engine, clockRef }: { world: SeasonWorld; engine: G
   );
 }
 
+/* ---------------- 🔦 headlight pools: real light on the road ahead of driven cars ----------------
+ * The town map lights the road ahead of a driven car; the season maps only had the additive cones, so
+ * driving at night lit nothing. Two always-on spotlights (intensity 0 when idle: toggling `visible`
+ * would recompile every material) follow the car YOU drive and one teammate's car. */
+function SeasonHeadlightPool({ world, engine, clockRef }: { world: SeasonWorld; engine: GameEngine; clockRef: React.MutableRefObject<number> }) {
+  const terrain = world.map.terrain;
+  const lights = useMemo(() => Array.from({ length: 2 }, () => {
+    const l = new THREE.SpotLight(0xffe6b0, 0, 44, 0.52, 0.75, 1.25);
+    l.castShadow = false;
+    return { light: l, target: new THREE.Object3D() };
+  }), []);
+  useEffect(() => {
+    lights.forEach((x) => { x.light.target = x.target; });
+    (window as unknown as { __vcLights?: unknown }).__vcLights = lights; // debug/test hook (like __vc)
+  }, [lights]);
+  useFrame(() => {
+    const nf = nightFactor(clockRef.current);
+    const beam = (i: number, on: boolean, x: number, z: number, rot: number) => {
+      const { light, target } = lights[i];
+      if (!on) { light.intensity = 0; return; }
+      const sn = Math.sin(rot), cs = Math.cos(rot);
+      const y = terrain(x, z);
+      light.position.set(x + sn * 1.6, y + 1.0, z + cs * 1.6);
+      target.position.set(x + sn * 16, terrain(x + sn * 16, z + cs * 16), z + cs * 16);
+      light.intensity = 55 * Math.min(1, nf * 1.3);
+    };
+    const d = engine.drive;
+    beam(0, !!d && nf > 0.12 && (d.lights ?? true), d?.vx ?? 0, d?.vz ?? 0, d?.vrot ?? 0);
+    let i = 1;
+    for (const [ci, st] of engine.remoteDriven) {
+      if (i > 1) break;
+      const c = world.cars[ci];
+      if (!c || !st.lights || nf <= 0.12) continue;
+      beam(i, true, c.x, c.z, c.rot);
+      i++;
+    }
+    for (; i <= 1; i++) lights[i].light.intensity = 0;
+  });
+  return (
+    <>
+      {lights.map((x, i) => (
+        <group key={i}>
+          <primitive object={x.light} />
+          <primitive object={x.target} />
+        </group>
+      ))}
+    </>
+  );
+}
 /* ---------------- kit GLB pieces ---------------- */
 
 function SeasonGlbs({ world }: { world: SeasonWorld }) {
@@ -1690,6 +1723,7 @@ export function SeasonWorldView({ clockRef, engine }: { clockRef: React.MutableR
           drivers. Outside the static cull root: the culler hides whole groups,
           which would fight a driven car that's always in view. */}
       <SeasonCars world={world} engine={engine} clockRef={clockRef} />
+      <SeasonHeadlightPool world={world} engine={engine} clockRef={clockRef} />
       <SeasonStaticCuller staticRef={staticRoot} />
     </>
   );
