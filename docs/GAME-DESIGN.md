@@ -1,0 +1,32 @@
+# 7Nights: what the game is (read from the code)
+
+Source of truth: `constants.ts` ("7 Nights, the survival-horror storyline"), `news.ts` (Night Line newsroom), `engine.ts`, `seasons.ts`.
+The owner has not yet supplied the final story. This is the story the code already tells, so promo copy and season work stay consistent.
+
+## The loop
+- A match is a battle-royale arena with about 100 souls (players and bots) plus police, civilians, beasts and zombies.
+- Seven nights. A day lasts 110 s (gather, build, find tools), dusk 16 s (sirens, the dark picks its host), night 75 s (the possessed hunt the living), dawn 9 s (recap).
+- At every dusk ONE soul, bot or player, is possessed and turns into a beast. Survivors who live to dawn continue. Whoever sees the 7th dawn, or is the last one standing, wins.
+- Days: gather wood and stone, build defences, find tools (axes, swords), gems (powers), snacks (energy and food) and driving licences, drive cars, avoid or fight the police.
+- "Dawn mercy": a night survived unfed burns your maximum life (80% then 60% down to 20%). Night 7 unfed is death.
+- A shrinking blue safe zone (PUBG style) pushes everyone together. The next circle is shown in white.
+- Police arrest runners, take them to a station by van, lock them up (about 14 s) and release them. Bust targets and rescues give points.
+- Points feed career XP, ranks and the season pass. The item shop sells characters and 20 garage vehicles.
+
+## Seasons
+- 27 themed arenas (S1 Christmas Village 2x2 km, S2 to S27 4x4 km). Each is a different place: its own palette, kit pieces, named villages and, since the layout update, its own village ring angles, middle-ring distance and hill field.
+- The gameplay is identical everywhere (see `PLAN-SEASON-PARITY.md`): same loot, free fleet (bus, jeep, taxi, kit cars), 4 police precincts with vans, a delivery point, the safe zone, camps.
+
+## Tone
+Adult survival horror with realistic blood. Not the old kids game. Taglines in `seasons.ts` already follow it ("Silent night, zombie night").
+
+## Tests that guard the design
+- `tests/season-parity.test.ts`: same things in every season.
+- `tests/season-geometry.test.ts`: relief, village flatness, road grades, walkable connectivity per season.
+- `tests/all-seasons.test.ts`, `tests/season-audit.test.ts`, `tests/arrest-audit.test.ts`.
+
+## Known gaps (parked, owner decision)
+- S20 Ancient Egypt has no published kit: procedural houses only, no landmark models or props. A procedural pyramid and obelisks would give it an identity.
+- S7, S10, S24 have no kit trees; kit prop density varies (S1 about 430 props, others about 100 to 170).
+- Hearse and cemetery guards exist only on the town island.
+- The final story, tone and "home" feature wait on the owner.

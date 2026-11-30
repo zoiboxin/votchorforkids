@@ -65,3 +65,6 @@ mini-services/chat-service/chat.db
 mini-services/chat-service/chat.db-shm
 mini-services/chat-service/chat.db-wal
 .run/
+
+# generated promo season cards (rebuild: bun scripts/promo/build.mjs)
+promo/*/season-*
