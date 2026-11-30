@@ -8,7 +8,7 @@ Rules: one branch per step group, each step committed separately, verify with `t
 | # | Step | Status |
 |---|------|--------|
 | 1 | Typed FX kinds (blood, ichor, spark, dust, power, coin) with their own palette, gravity and size, replacing hue guessing. Persistent ground blood splats. | done (verified in browser: blood+ichor ground stains; sizes tuned) |
-| 2 | Landing: dust/snow burst + heavier land sound scaled by fall speed. Fall damage above a safe speed (not on chute). Hard-land stagger. | todo |
+| 2 | Landing: dust/snow burst + heavier land sound scaled by fall speed. Fall damage above a safe speed (not on chute). Hard-land stagger. | done in working tree, uncommitted (depends on uncommitted touchdown code); fall damage verified -8 → 0hp, -13 → 15, -17 → 35, -22 → 60 |
 | 3 | Car crash: debris + smoke on hard hits, scrape sparks, tiered crash sounds (light/medium/heavy), horn/engine pass. | todo |
 | 4 | Trees: tilt-and-fall animation + wood chips + thud sound. Stump left behind. Same pass for rocks (stone chips). | todo |
 | 5 | Power pickups: per-power visual burst + rising glow matching the existing sound. | todo |
