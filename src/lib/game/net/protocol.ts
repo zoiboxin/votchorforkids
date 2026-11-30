@@ -224,7 +224,7 @@ export function packState(s: {
   v.setUint8(0, s.slot & 0xff);
   v.setInt16(1, Math.round(Math.max(-3276, Math.min(3276, s.x)) * 10), true);
   v.setInt16(3, Math.round(Math.max(-3276, Math.min(3276, s.z)) * 10), true);
-  v.setUint8(5, Math.max(0, Math.min(63.75, s.y)) * 4 | 0);
+  v.setUint8(5, encodeAlt(s.y));
   v.setUint8(6, Math.round((wrap(s.yaw) / (Math.PI * 2)) * 255));
   v.setUint8(7, Math.max(0, Math.min(100, Math.round(s.hp))));
   let f = 0;
@@ -292,7 +292,7 @@ export function unpackState(data: BinSrc, t = 0): NetState | null {
     slot: v.getUint8(0),
     x: v.getInt16(1, true) / 10,
     z: v.getInt16(3, true) / 10,
-    y: v.getUint8(5) / 4,
+    y: decodeAlt(v.getUint8(5)),
     yaw: (v.getUint8(6) / 255) * Math.PI * 2,
     hp: v.getUint8(7),
     sprint: !!(f & FLAG_SPRINT),
@@ -384,4 +384,16 @@ export class Interp {
     this.a = { ...s, t };
     this.b = { ...s, t: t - 50 };
   }
+}
+
+/* ✈ ALTITUDE BYTE: 0..40 u in 25 cm steps (byte 0..160, every ground-level pose keeps its old precision), then
+ * 2 u steps up to 230 u (byte 161..255), so a skydiver at the season dropship altitude (up to 160 u) replicates
+ * whole instead of clamping at the old 63.75 u ceiling. */
+export function encodeAlt(y: number): number {
+  if (!(y > 0)) return 0;
+  if (y <= 40) return Math.min(160, Math.floor(y * 4));
+  return Math.min(255, 160 + Math.round((y - 40) / 2));
+}
+export function decodeAlt(b: number): number {
+  return b <= 160 ? b / 4 : 40 + (b - 160) * 2;
 }

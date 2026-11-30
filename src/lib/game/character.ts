@@ -677,6 +677,8 @@ export function attachGlbBody(root: THREE.Object3D, slug: string, opts: { zombie
 const SWORDISH_KINDS: ReadonlySet<string> = new Set(["sword", "armsword", "dagger"]);
 const PUNCH_CLIPS: ReadonlySet<string> = new Set(PUNCH_CYCLE);
 const SWORD_CLIPS: ReadonlySet<string> = new Set([...SWORD_CYCLE, CLIPS.swordDash, CLIPS.swordBlock]);
+/** body pitch of the flat belly-to-earth freefall (rad, 90 deg = horizontal) */
+const SKY_FLAT = 1.5;
 const AIR_CLIPS: ReadonlySet<string> = new Set([CLIPS.jumpStart, CLIPS.jumpAir, CLIPS.flipStart, CLIPS.flipAir]);
 const ZOMBIE_LOCO: readonly string[] = [CLIPS.zombieIdle, CLIPS.zombieWalk];
 const WARM_CLIPS: readonly string[] = [
@@ -741,7 +743,12 @@ function poseGlbCharacter(g: THREE.Object3D, st: GlbInstance, speed: number, t: 
   /** 👣 moving on foot → action clips layer over the upper body only (legs keep striding) */
   const moving = speed > 1.1 && !o.airborne;
   if (!CLIPS_OFF) {
-  if (o.drive || o.bike || o.death) {
+  if (o.skydive || o.chute) {
+    // the dive and the canopy hang own the body: no standing Jump-in-air clip, no leftover air swap
+    if (actN) glbStopAct(st);
+    for (const n of [CLIPS.jumpAir, CLIPS.flipAir]) { const a = st.actions[n]; if (a) a.setEffectiveWeight(0); }
+    gs.airSwap = null;
+  } else if (o.drive || o.bike || o.death) {
     if (actN) glbStopAct(st); // hard poses keep their procedural ownership
     gs.airSwap = null;
   } else if ((o.getup ?? 0) > 0 || actN === CLIPS.getUp) {
@@ -830,7 +837,7 @@ function poseGlbCharacter(g: THREE.Object3D, st: GlbInstance, speed: number, t: 
   // the activity weight so an owning clip eases the legs out underneath;
   // while a hard pose owns the body (drive / death / get-up) the legs keep
   // feeding the mixer but the overlay slerps over them, so transitions stay smooth
-  setGlbLocomotion(st, o.drive || o.bike || o.death || o.getup ? Math.min(speed, 0.3) : speed, {
+  setGlbLocomotion(st, o.drive || o.bike || o.death || o.getup || o.skydive || o.chute ? Math.min(speed, 0.3) : speed, {
     damp: CLIPS_OFF ? 0 : glbActLegDamp(st),
     ...(o.zombie && zReady ? { idleClip: CLIPS.zombieIdle, walkClip: CLIPS.zombieWalk, runClip: "Run" }
       : gs.airSwap ? { walkClip: gs.airSwap, runClip: gs.airSwap } : {}),
@@ -848,6 +855,20 @@ function poseGlbCharacter(g: THREE.Object3D, st: GlbInstance, speed: number, t: 
     st.baseScale * (1 + sq * 0.7),
   );
 
+  // 🪂 SKYDIVE: belly-to-earth freefall. The whole body pitches about the hips (flat "hover" with no
+  // input, nose-down when diving forward, arched back when braking) and banks into turns; the arms
+  // spread, the legs trail and split, the head looks ahead. All of it rides bone overlays, so the
+  // standing Jump-in-air clip no longer plays here.
+  if (o.skydive) {
+    const { fw, bk } = o.skydive;
+    const th = SKY_FLAT + (fw > 0 ? 0.62 * fw : 0.3 * fw);
+    body.rotation.set(th, bk * 0.42, 0);
+    body.position.y = st.hip * (1 - Math.cos(th));
+    body.position.z = -st.hip * Math.sin(th);
+  } else if (o.chute) {
+    // 🪂 under canopy the body hangs upright from the risers and sways into turns
+    body.rotation.set(-0.05, 0, -o.chute.bk * 0.1 + Math.sin(t * 1.3) * 0.025);
+  }
   /* ---------------- procedural bone overlays (in priority order) -------- */
 
   // ☠️ DEATH — limbs go loose while the root tips over & sinks (the caller
@@ -965,6 +986,40 @@ function poseGlbCharacter(g: THREE.Object3D, st: GlbInstance, speed: number, t: 
     glbApplyBone(st, "Spine", -0.07, 0, 0, amt);
   }
 
+  // 🪂 SKYDIVE pose — spread-eagle "box position": arms wide, legs trailing and split, chest arched, head up
+  if (o.skydive) {
+    const amt = glbOvEase(st, "skydive", 1, dt);
+    const { fw, bk } = o.skydive;
+    const fl = Math.sin(t * 8.5) * 0.05;               // wind flutter in the limbs
+    const tuck = Math.max(0, fw);                      // diving forward pulls the arms in and the legs together
+    const arm = 1.25 - 0.55 * tuck;
+    glbApplyBone(st, "Spine", -0.2 - 0.12 * Math.max(0, -fw), 0, 0, amt);
+    glbApplyBone(st, "Spine1", -0.14, 0, 0, amt);
+    glbApplyBone(st, "Head", -0.6 + 0.3 * tuck, 0, 0, amt);
+    glbApplyBone(st, "LeftArm", 0.2 + fl - 0.5 * tuck, 0, arm - bk * 0.12, amt);
+    glbApplyBone(st, "RightArm", 0.2 - fl - 0.5 * tuck, 0, -(arm + bk * 0.12), amt);
+    glbApplyBone(st, "LeftForeArm", -0.3 + fl, 0, 0, amt);
+    glbApplyBone(st, "RightForeArm", -0.3 - fl, 0, 0, amt);
+    glbApplyBone(st, "LeftUpLeg", 0.3 + fl, 0, 0.3 - 0.22 * tuck, amt);
+    glbApplyBone(st, "RightUpLeg", 0.3 - fl, 0, -(0.3 - 0.22 * tuck), amt);
+    glbApplyBone(st, "LeftLeg", 0.6 - fl, 0, 0, amt);
+    glbApplyBone(st, "RightLeg", 0.45 + fl, 0, 0, amt);
+  } else glbOvEase(st, "skydive", 0, dt);
+  // 🪂 UNDER CANOPY — hands on the risers above the head, legs hanging a little forward and bent
+  if (o.chute) {
+    const amt = glbOvEase(st, "chute", 1, dt);
+    const sw = Math.sin(t * 1.6) * 0.06;
+    glbApplyBone(st, "LeftArm", -2.55, 0, 0.3, amt);
+    glbApplyBone(st, "RightArm", -2.55, 0, -0.3, amt);
+    glbApplyBone(st, "LeftForeArm", -0.45, 0, 0, amt);
+    glbApplyBone(st, "RightForeArm", -0.45, 0, 0, amt);
+    glbApplyBone(st, "LeftUpLeg", -0.42 + sw, 0, 0.06, amt);
+    glbApplyBone(st, "RightUpLeg", -0.3 - sw, 0, -0.06, amt);
+    glbApplyBone(st, "LeftLeg", 0.7 + sw, 0, 0, amt);
+    glbApplyBone(st, "RightLeg", 0.55 - sw, 0, 0, amt);
+    glbApplyBone(st, "Head", -0.2, 0, 0, amt);
+    glbApplyBone(st, "Spine", 0.04, 0, 0, amt);
+  } else glbOvEase(st, "chute", 0, dt);
   // 🦘 JUMP — the Jump start one-shot owns takeoff and the Jump in air swap
   // owns sustained flight; this rise⇄fall bone overlay covers the fallback
   // (blended by vertical speed like the cartoon air pose)
@@ -1139,7 +1194,7 @@ function poseGlbCharacter(g: THREE.Object3D, st: GlbInstance, speed: number, t: 
 /* ------------------------------------------------------------------ */
 /* Posing — walk / run / jump / idle / sit + auto-blink & expressions  */
 /* ------------------------------------------------------------------ */
-export interface PoseOpts { phase?: number; airborne?: boolean; detained?: boolean; zombie?: boolean; /** 🧟 1 → 0 lunge-bite countdown — plays the zombie ATTACK overlay while > 0 */ attack?: number; /** 😱 fleeing a horror — arms thrown up, flailing, glancing over the shoulder */ panic?: boolean; vy?: number; flip?: number; squash?: number; faint?: number; /** 0..1 progress of an arm swing (axe chop / sword slash / beast claw) — 0 = none */ swing?: number; /** 🕺 emotes — dance loops until canceled, wave says hello, cheer celebrates */ dance?: boolean; wave?: boolean; cheer?: boolean; /** 🚗 seated at the wheel (rigged bodies only — the car hides cartoon sit poses) */ drive?: boolean; /** 🏍️ astride the bike — knees in, arms to the bars, torso leaning */ bike?: boolean; /** ☠️ 0..1 death collapse progress — limbs go loose while the root tips over */ death?: number; /** 🪫 get-up timer (1 → 0): crouched push-off unfolding to standing */ getup?: number; /** 🎬 clip-library extras (GLB bodies): 🩸 fresh damage flash → Knockback one-shot */ hurt?: boolean; /** 🍽 fresh lastGain window → Eating one-shot */ eat?: boolean; /** 🧰 world tool just pocketed → Pick up one-shot */ pickup?: boolean; }
+export interface PoseOpts { phase?: number; /** 🪂 belly-to-earth freefall: smoothed forward (-1..1) and right (-1..1) steering */ skydive?: { fw: number; bk: number }; /** 🪂 hanging under the canopy; bk = right steering (-1..1) */ chute?: { bk: number }; airborne?: boolean; detained?: boolean; zombie?: boolean; /** 🧟 1 → 0 lunge-bite countdown — plays the zombie ATTACK overlay while > 0 */ attack?: number; /** 😱 fleeing a horror — arms thrown up, flailing, glancing over the shoulder */ panic?: boolean; vy?: number; flip?: number; squash?: number; faint?: number; /** 0..1 progress of an arm swing (axe chop / sword slash / beast claw) — 0 = none */ swing?: number; /** 🕺 emotes — dance loops until canceled, wave says hello, cheer celebrates */ dance?: boolean; wave?: boolean; cheer?: boolean; /** 🚗 seated at the wheel (rigged bodies only — the car hides cartoon sit poses) */ drive?: boolean; /** 🏍️ astride the bike — knees in, arms to the bars, torso leaning */ bike?: boolean; /** ☠️ 0..1 death collapse progress — limbs go loose while the root tips over */ death?: number; /** 🪫 get-up timer (1 → 0): crouched push-off unfolding to standing */ getup?: number; /** 🎬 clip-library extras (GLB bodies): 🩸 fresh damage flash → Knockback one-shot */ hurt?: boolean; /** 🍽 fresh lastGain window → Eating one-shot */ eat?: boolean; /** 🧰 world tool just pocketed → Pick up one-shot */ pickup?: boolean; }
 
 /** All channels poseCharacter drives — computed as targets, blended, then applied. */
 interface PoseCh {
@@ -1228,6 +1283,29 @@ export function poseCharacter(g: THREE.Object3D, speed: number, t: number, o: Po
     return;
   }
 
+  // 🪂 skydive / canopy hang for the cartoon rig (same poses as the rigged body)
+  if (o.skydive || o.chute) {
+    body.scale.y = 1;
+    head.position.y = HEAD_Y;
+    if (o.skydive) {
+      const { fw, bk } = o.skydive;
+      const th = SKY_FLAT + (fw > 0 ? 0.62 * fw : 0.3 * fw);
+      const fl = Math.sin(t * 8.5) * 0.05;
+      body.rotation.set(th, bk * 0.42, 0);
+      body.position.y = FLIP_PIVOT * (1 - Math.cos(th));
+      body.position.z = -FLIP_PIVOT * Math.sin(th);
+      legs[0].rotation.set(0.3 + fl, 0, 0.3); legs[1].rotation.set(0.3 - fl, 0, -0.3);
+      arms[0].rotation.set(0.2 + fl, 0, 1.25); arms[1].rotation.set(0.2 - fl, 0, -1.25);
+      head.rotation.set(-0.6, 0, 0);
+    } else if (o.chute) {
+      body.rotation.set(-0.05, 0, -o.chute.bk * 0.1 + Math.sin(t * 1.3) * 0.025);
+      body.position.y = 0; body.position.z = 0;
+      legs[0].rotation.set(-0.42, 0, 0.06); legs[1].rotation.set(-0.3, 0, -0.06);
+      arms[0].rotation.set(-2.55, 0, 0.3); arms[1].rotation.set(-2.55, 0, -0.3);
+      head.rotation.set(-0.2, 0, 0);
+    }
+    return;
+  }
   // car bonk: tipsy wobble while the dizzy stars orbit (o.faint runs 1 → 0)
   if (o.faint != null && o.faint > 0) {
     const w = o.faint;

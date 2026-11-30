@@ -249,6 +249,7 @@ export function GameLoop({ engine, clockRef }: { engine: GameEngine; clockRef: C
         squash: engine.squashT > 0 ? engine.squashT / LAND_SQUASH_S : 0,
       });
     }
+    (window as unknown as { __vcMesh?: unknown }).__vcMesh = mesh; // debug / test hook
     mesh.position.set(p.x, p.y, p.z);
     let d = p.face - mesh.rotation.y;
     d = Math.atan2(Math.sin(d), Math.cos(d));
@@ -263,8 +264,12 @@ export function GameLoop({ engine, clockRef }: { engine: GameEngine; clockRef: C
       const f = Math.min(1, el / 0.5);
       downEz = f * f * (3 - 2 * f);
     }
+    // 🪂 THE DROP: freefall is a belly-to-earth dive (lean / bank follow WASD), the canopy phase hangs upright
+    const dpl = engine.deploy;
     poseCharacter(mesh, Math.hypot(p.vx, p.vz), engine.elapsed, {
-      airborne: engine.playerAirborne(),
+      airborne: engine.playerAirborne() && !dpl,
+      skydive: dpl?.phase === "fall" ? { fw: dpl.fw ?? 0, bk: dpl.bk ?? 0 } : undefined,
+      chute: dpl?.phase === "chute" ? { bk: dpl.bk ?? 0 } : undefined,
       detained: engine.detainedT > 0,
       vy: p.vy,
       flip: engine.flipT > 0 ? engine.flipT / FLIP_S : 0,
@@ -2201,6 +2206,8 @@ export function RemotesView({ engine }: { engine: GameEngine }) {
 
   // 🎬 renderer-side fall clocks for remote corpses (slot → seconds since death)
   const deadT = useRef(new Map<number, number>());
+  // 🪂 per-remote sky tracker: smoothed fall speed -> freefall dive vs. canopy glide (the wire carries no phase)
+  const remAir = useRef(new Map<number, { y: number; t: number; vy: number; st: "fall" | "chute" | null }>());
 
   useFrame((s, dt0) => {
     const t = engine.elapsed;
@@ -2240,7 +2247,7 @@ export function RemotesView({ engine }: { engine: GameEngine }) {
       // ✈️ still aboard the dropship — no rider body floats over the plane;
       // the SHIP is what you see (their stream holds y ≈ cruise altitude until
       // they bail, then they pop out mid-air in freefall)
-      if (r.y >= DROP_ALT - 1.25) {
+      if (r.y >= Math.max(DROP_ALT, engine.M.dropAlt) - 3) {
         body.visible = false;
         if (v.tag) v.tag.visible = false;
         if (v.btag) v.btag.visible = false;
@@ -2303,9 +2310,22 @@ export function RemotesView({ engine }: { engine: GameEngine }) {
         downEz = f * f * (3 - 2 * f);
       }
       const speed = Math.hypot(r.vx, r.vz);
+      // 🪂 a peer in the sky: freefall = belly-to-earth dive, canopy phase = hanging under the parafoil
+      const ra = remAir.current.get(r.slot) ?? { y: r.y, t, vy: 0, st: null };
+      if (r.y !== ra.y && t > ra.t) { ra.vy = ra.vy * 0.5 + ((r.y - ra.y) / (t - ra.t)) * 0.5; ra.y = r.y; ra.t = t; }
+      const agl = r.y - engine.M.terrain(r.x, r.z);
+      if (!r.air || agl < 4) ra.st = null;
+      else if (agl > engine.M.dropAlt - 25) ra.st = "fall";
+      else if (ra.st === "fall") ra.st = ra.vy > -9 ? "chute" : "fall";
+      else ra.st = ra.vy < -14 ? "fall" : "chute";
+      remAir.current.set(r.slot, ra);
+      poseParafoil(v.chute, ra.st === "chute", r.x, r.y, r.z, r.face, t, dt);
+      v.chute.userData.seen = t;
       poseCharacter(body, speed, t, {
         phase: r.slot * 1.7,
-        airborne: r.air,
+        airborne: r.air && !ra.st,
+        skydive: ra.st === "fall" ? { fw: Math.min(1, speed / 14), bk: 0 } : undefined,
+        chute: ra.st === "chute" ? { bk: 0 } : undefined,
         zombie: beast,
         swing: r.attackT > 0 ? 1 - r.attackT / 0.35 : 0,
         getup: guT > 0 ? guT : 0,
@@ -2339,6 +2359,8 @@ export function RemotesView({ engine }: { engine: GameEngine }) {
       // identities: bots, souls, beasts alike. Nobody knows who killed who.
       if (tag && !r.paused) tag.visible = close && !namesHidden;
     });
+    // 🪂 canopies of peers skipped this frame (dead, in a car, culled, left) fold away
+    for (const rg of rigs) if (rg.chute.visible && rg.chute.userData.seen !== t) poseParafoil(rg.chute, false, 0, 0, 0, 0, t, dt);
   });
 
   return (
@@ -2346,6 +2368,7 @@ export function RemotesView({ engine }: { engine: GameEngine }) {
       {rigs.flatMap((v, i) => [
         <primitive object={v.mesh} key={`rm${i}`} />,
         <primitive object={v.beast} key={`rmb${i}`} visible={false} />,
+        <primitive object={v.chute} key={`rmc${i}`} />,
       ])}
     </>
   );
@@ -2383,7 +2406,7 @@ function buildRemoteRig(rawLook: Appearance, name: string, colorIdx: number, nig
   ring.position.y = 0.06;
   mesh.add(ring);
   beast.add(ring.clone());
-  return { mesh, beast, tag, btag, ptag };
+  return { mesh, beast, tag, btag, ptag, chute: makeParafoil() };
 }
 
 const SLOT_TAG_COLORS = ["#f472b6", "#fbbf24", "#4ade80", "#2dd4bf", "#f87171", "#c084fc", "#fb923c", "#a3e635"];

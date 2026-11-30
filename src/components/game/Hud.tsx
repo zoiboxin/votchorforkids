@@ -8,7 +8,7 @@ import {
   ChevronUp, Timer, Package, Copy, Check, X, Map as MapIcon, MousePointerClick, Eye, ScrollText,
 } from "lucide-react";
 import type { GameEngine } from "@/lib/game/engine";
-import { AIRPORT, DETAIN_SECONDS, GRAVEYARD, ITEMS, INV_SLOTS, MUSEUM, NIGHTS_TOTAL, POWERS, PREHISTORIC, TOOLS, WILDLIFE_ENABLED } from "@/lib/game/constants";
+import { AIRPORT, CHUTE_AUTO_ALT, DETAIN_SECONDS, GRAVEYARD, ITEMS, INV_SLOTS, MUSEUM, NIGHTS_TOTAL, POWERS, PREHISTORIC, TOOLS, WILDLIFE_ENABLED } from "@/lib/game/constants";
 import { BARN_BASE, HOSPITAL, MALL, RAILWAY, RAILWAY_stationHouse, SCHOOL } from "@/lib/game/worldgen";
 import { useGame } from "./store";
 import type { SeasonWorld } from "@/lib/game/seasonWorld";
@@ -2305,8 +2305,8 @@ export function Hud({ engine, onQuit }: { engine: GameEngine; onQuit?: () => voi
               {hud.deploy.phase === "ship"
                 ? "SPACE — jump and pick your drop · auto-drop at route end"
                 : hud.deploy.phase === "fall"
-                  ? "WASD — steer the dive"
-                  : "WASD — glide to your landing spot"}
+                  ? `WASD / arrows steer the dive · SPACE opens the chute · it opens itself ${CHUTE_AUTO_ALT} m above ground`
+                  : "WASD / arrows — glide to your landing spot · the canopy flares softly near the ground"}
             </div>
             {hud.deploy.phase === "ship" && (
               <div className="mt-1 w-48" aria-hidden>

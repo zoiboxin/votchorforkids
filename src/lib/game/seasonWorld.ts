@@ -972,7 +972,7 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
     autoEjectR: 1650 * K,
     // ✈️ cruise above the ridged rim skyline (S1's tight arena raises the
     // range up to ~151 u — the ship must clear every summit on its crossing)
-    dropAlt: KM < 4 ? 160 : 90,
+    dropAlt: KM < 4 ? 160 : 150,
     ringR: 520 * K,
     terrain,
     zones,

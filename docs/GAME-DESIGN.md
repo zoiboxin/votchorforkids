@@ -33,3 +33,9 @@ Adult survival horror with realistic blood. Not the old kids game. Taglines in `
 
 ## Sound
 - `ambience.ts` holds a quiet soundscape per map (lobby town + S1..S27): looping beds (wind, surf, city hum, crowd, stream) and random elements (birds, owls, bells, gulls, drums, jets...), with separate day and night rates. `audio.ts` synthesises them on the music volume slider, `engine.ts` drives them every frame (softer while skydiving). Snow seasons get a little wind, forests get birds and a stream, the coast gets surf and gulls, and so on. `tests/ambience.test.ts` guards coverage and loudness.
+
+## The drop (all seasons)
+- Space on the dropship jumps. In freefall the body is belly-to-earth: flat "hover" with no input, nose-down when diving forward (W), arched back when braking (S), banking into A/D turns. WASD or the arrow keys steer the drift. Space opens the chute after a 0.7 s grace, and if Space is never pressed the pack opens itself 46 u above the ground.
+- Under the canopy the body hangs upright from the risers; in the last 10 u the canopy flares (descent eases to about 2 u/s and the glide bleeds off), so touchdown is a soft stand-up landing with no damage.
+- Season ships cruise at 150 u (S1: 160 u), about 3.5 s of freefall before the auto-open. Other players' dives and canopies are drawn from their streamed altitude (the altitude byte now reaches 230 u).
+- Guarded by `tests/drop.test.ts` (all 27 seasons).

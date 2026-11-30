@@ -1,6 +1,6 @@
 import {
   AGE_STATS, ANIMAL_SET, BALLOT, BLINK_CD, BLINK_DIST, BUST_CARRY_BONUS, BUST_POINTS, BUST_TARGET, CARRY_RADIUS, CAR_ACCEL, CAR_BRAKE, CAR_COAST, CAR_COAST_FRICTION, CAR_ENTER_R, CAR_HIT_CD, CAR_HIT_MIN_CLOSING, CAR_HIT_TRANSFER, CAR_REV_SPEED, CAR_ROOF_TOP, CAR_SLIDE_FRICTION, CAR_SPIN_FRICTION, CAR_STEER, CIV_COP_CD, CIV_DETECT, CIV_DETAIN_S, CIV_FLEE_MULT, CIV_JAIL_S,
-  CHUTE_ALT, CHUTE_DRIFT, CHUTE_VY, DROP_SPEED,
+  CHUTE_ALT, CHUTE_AUTO_ALT, CHUTE_FLARE_H, CHUTE_FLARE_VY, CHUTE_MIN_FALL_S, CHUTE_DRIFT, CHUTE_VY, DROP_SPEED,
   CIVIL_NAMES, CIVILIAN_COUNT, CONFISCATE_FINE, DAY_SECONDS,
   DELIVER_RADIUS, DETECT_BASE, DETECT_CARRY_BONUS, DETECT_STAR_BONUS, DETAIN_SECONDS, DROP_SCATTER,
   ESCAPE_LOST_S, FLIP_S, GRAVITY, GRAVEYARD, HAUL_CAMP_R, HEARSE_GUARD_COUNT_MAX, HEARSE_GUARD_COUNT_MIN, HEARSE_GUARD_DMG, HEARSE_GUARD_HP, HEARSE_GUARD_HOME_R, HEARSE_GUARD_LEASH, HEARSE_GUARD_SPEED, HEARSE_HOARD, HEARSE_TYPE, HURT_FLASH_S, ITEMS, INV_SLOTS, INV_STACK, ITEM_COUNT,
@@ -799,7 +799,7 @@ export class GameEngine {
    * others falling and landing around them in the same world. While airborne
    * the body is untouchable: cops, beasts, traffic, the wall and pickups all
    * stand down until boots touch dirt. */
-  deploy: { phase: "ship" | "fall" | "chute"; vy: number; jumped: boolean } | null = null;
+  deploy: { phase: "ship" | "fall" | "chute"; vy: number; jumped: boolean; /** seconds spent in freefall */ ft?: number; /** smoothed forward / right steering (-1..1): the body leans and banks with it */ fw?: number; bk?: number; /** how the pack opened */ opened?: "manual" | "auto" } | null = null;
   /** the deterministic flight path — endpoints outside the wall, derived ONCE
    *  from the master match seed (a dedicated rng stream: main-stream safe) */
   deployPath: { x0: number; z0: number; x1: number; z1: number } | null = null;
@@ -2157,7 +2157,7 @@ export class GameEngine {
       this.toast("🪂 End of the route — you were dropped off before the mountains. The chute pops low!", "info");
     } else {
       sfx.jump();
-      this.toast("🪂 FREEFALL! Steer with WASD — the chute pops low. Pick your drop!", "info");
+      this.toast("🪂 FREEFALL! Steer with WASD or the arrows. SPACE opens the chute, or it opens itself low.", "info");
     }
   }
 
@@ -2194,7 +2194,9 @@ export class GameEngine {
     const ground = Math.max(this.M.terrain(p.x, p.z), standTopAt(this.world, p.x, p.z, p.y, 0.02));
     const f = this.personalPause || this.lost ? 0 : this.input.f;
     const rr = this.personalPause || this.lost ? 0 : this.input.r;
-    const drift = d.phase === "fall" ? FREEFALL_DRIFT : CHUTE_DRIFT;
+    const h0 = p.y - ground;
+    // 🪂 the flare: the last units under canopy bleed off the glide too, so you step out of the sky
+    const drift = d.phase === "fall" ? FREEFALL_DRIFT : CHUTE_DRIFT * (0.5 + 0.5 * Math.min(1, Math.max(0, h0) / CHUTE_FLARE_H));
     const sy = Math.sin(this.input.yaw), cy = Math.cos(this.input.yaw);
     // forward = (−sin yaw, −cos yaw) · right = (cos yaw, −sin yaw) — camera convention
     const tvx = (f * -sy + rr * cy) * drift;
@@ -2214,19 +2216,26 @@ export class GameEngine {
       const k = (this.M.wallR - 30) / rad;
       p.x *= k; p.z *= k;
     }
+    // smoothed steering read: the body leans into a dive and banks into a turn
+    d.fw = (d.fw ?? 0) + (f - (d.fw ?? 0)) * Math.min(1, dt * 5);
+    d.bk = (d.bk ?? 0) + (rr - (d.bk ?? 0)) * Math.min(1, dt * 4);
     if (d.phase === "fall") {
+      d.ft = (d.ft ?? 0) + dt;
       d.vy = Math.max(-FREEFALL_VMAX, d.vy - GRAVITY * dt * 1.35);
-      if (p.y + d.vy * dt - ground <= CHUTE_ALT) {
-        d.phase = "chute";
-        sfx.chute(); // the canopy snaps open
-        this.toast("🪂 Chute open! Glide to your drop and land running.", "good");
-      }
+      // no Space pressed: the pack opens by itself at a safe height
+      if (p.y + d.vy * dt - ground <= CHUTE_AUTO_ALT) this.openChute("auto");
     } else {
-      d.vy += (-CHUTE_VY - d.vy) * Math.min(1, dt * 3.2);
+      const flare = Math.min(1, Math.max(0, h0) / CHUTE_FLARE_H); // 0 on the ground, 1 above the flare band
+      const want = -(CHUTE_FLARE_VY + (CHUTE_VY - CHUTE_FLARE_VY) * flare);
+      d.vy += (want - d.vy) * Math.min(1, dt * 2.6);
     }
     p.y += d.vy * dt;
     if (p.y > ground) {
-      p.face = Math.atan2(p.vx, p.vz) || p.face; // face the travel direction
+      if (d.phase === "fall") {
+        // belly-to-earth: the body faces where the camera looks, so strafing never spins it
+        let df = this.input.yaw + Math.PI - p.face; df = Math.atan2(Math.sin(df), Math.cos(df));
+        p.face += df * Math.min(1, dt * 6);
+      } else p.face = Math.atan2(p.vx, p.vz) || p.face; // under canopy: face the travel direction
       p.sprinting = false;
       return;
     }
@@ -2242,6 +2251,17 @@ export class GameEngine {
     this.toast("🥾 Landed! Arms, snacks & cash are out there — gear up before dusk!", "good");
   }
 
+  /** 🪂 pull the cord: Space in freefall (after a short grace) or the automatic safe-height pop */
+  private openChute(how: "manual" | "auto") {
+    const d = this.deploy;
+    if (!d || d.phase !== "fall") return;
+    d.phase = "chute";
+    d.opened = how;
+    sfx.chute(); // the canopy snaps open
+    this.toast(how === "manual"
+      ? "🪂 Chute open! Steer with WASD and glide to your landing."
+      : "🪂 Chute opened automatically at a safe height. Steer and land!", "good");
+  }
   reset(look: Appearance, gear?: OwnedGear) {
     this.look = look;
     this.side = look.fac;
@@ -6558,6 +6578,9 @@ export class GameEngine {
     if (!this.running || this.lost || this.personalPause || this.detainedT > 0 || this.drive) return;
     // ✈️ aboard the dropship, Space = JUMP — the PUBG drop verb, not a hop
     if (this.deploy?.phase === "ship") { this.jumpFromShip(); return; }
+    // 🪂 in freefall Space pulls the cord (after a short grace so the jump press can't double-fire)
+    if (this.deploy?.phase === "fall") { if ((this.deploy.ft ?? 0) >= CHUTE_MIN_FALL_S) this.openChute("manual"); return; }
+    if (this.deploy?.phase === "chute") return;
     this.jumpBufT = JUMP_BUFFER_S;
   }
 
@@ -9211,7 +9234,7 @@ export class GameEngine {
     if (this.deploy) {
       prompt = this.deploy.phase === "ship"
         ? "SPACE — jump and pick your drop! (auto-drop at the end of the route)"
-        : this.deploy.phase === "fall" ? "FREEFALL — steer with WASD (chute pops low)" : "PARACHUTE — steer with WASD and land";
+        : this.deploy.phase === "fall" ? "FREEFALL: WASD steers, SPACE opens the chute (auto when low)" : "PARACHUTE: steer with WASD and land";
     }
     if (!prompt && !this.deploy && !this.drive && !this.ride) {
       if (this.phase === "day" || this.phase === "dawn") {
