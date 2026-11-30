@@ -20,3 +20,9 @@ Rules: one branch per step group, each step committed separately, verify with `t
 Notes
 - Fx queue: `engine.fxQueue` (engine.ts) consumed by `Confetti` in `src/components/game/Entities.tsx`.
 - Sounds are synthesized in `src/lib/game/audio.ts`.
+
+## Round 2 (cars, lights, powers)
+- Car sounds: 32 vehicle types share 29 distinct engine voices (family sound + per-type tuning), simulated gearbox, per-vehicle horn and start-up. Measured: spectral centroid ranges 317 Hz (tank) to 1,951 Hz (moped).
+- Headlights: soft faded beams, glowing headlamp/tail-lamp lenses, and on season maps (incl. Season 1) a real spotlight pool lighting the road ahead of driven cars (it had none).
+- Powers: the flat "paper" burst is replaced by MagicFx (additive sparkles, rune circle, shockwave rings, light pillar, aura while active) with a palette per power; pickup streams light into the collector, cast is the big moment, fade and blink hop have their own effects.
+

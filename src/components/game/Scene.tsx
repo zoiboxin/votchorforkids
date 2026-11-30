@@ -5,6 +5,7 @@ import { Canvas, useFrame, useThree } from "@react-three/fiber";
 import { GameLoop, Npcs, Zombies, HearseGuards, Animals, JungleInsects, Pickups, Powers, Licenses, Shadows, Confetti, CrewRig, RemotesView, ToolDrops, BuildsView, RocksView, Stumps, LootView, ZoneWall, type ClockRef } from "./Entities";
 import { WorldView, WORLD } from "./WorldView";
 import { SeasonWorldView } from "./SeasonWorldView";
+import { MagicFx } from "./MagicFx";
 import { GameEngine } from "@/lib/game/engine";
 import type { Appearance } from "@/lib/game/constants";
 import { WILDLIFE_ENABLED } from "@/lib/game/constants";
@@ -389,6 +390,7 @@ export function Scene({ engine }: { engine: GameEngine }) {
       <Stumps engine={engine} />
       <Shadows engine={engine} />
       <Confetti engine={engine} />
+      <MagicFx engine={engine} />
     </Canvas>
   );
 }

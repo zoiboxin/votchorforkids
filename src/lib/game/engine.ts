@@ -428,7 +428,10 @@ export interface CoastCar {
 /** 🎇 world FX — confetti = physical chips (harvest/hits), soul = a rising wisp
  *  burst that plays when a beast of the night is CUT DOWN (the kill finisher) */
 /** `kind` (optional) picks a purpose-built particle look in Entities.Confetti; without it the legacy hue → palette guess applies */
-export type FxKind = "blood" | "ichor" | "spark" | "dust" | "power" | "coin" | "leaf" | "smoke" | "debris" | "p_sonic" | "p_jump" | "p_blink" | "p_morph" | "p_magnet";
+export type FxKind = "blood" | "ichor" | "spark" | "dust" | "coin" | "leaf" | "smoke" | "debris";
+/** ✨ super-power magic (rendered by MagicFx.tsx): pickup = the gem's light streams into its collector · cast = the power is unleashed · fade = it wears off · vanish/arrive = the two ends of a Blink hop */
+export type MagicMode = "pickup" | "cast" | "fade" | "vanish" | "arrive";
+export interface MagicEvent { mode: MagicMode; pk: PowerKind; x: number; z: number; y?: number; /** pickup: converge here instead of on the player (a bot grabbed it) */ tx?: number; tz?: number }
 export interface Fx { type: "confetti" | "soul"; x: number; y: number; z: number; hue: number; kind?: FxKind; /** 0..1 intensity (default 0.5) */ power?: number }
 
 /** 🚗🚶 the fields any walkable soul carries into the shared knockdown system —
@@ -728,6 +731,8 @@ export class GameEngine {
    *  the Licenses renderer rebuilds its 3D views when this ticks up */
   licRev = 0;
   fxQueue: Fx[] = [];
+  /** ✨ magic effects for super powers — drained by MagicFx (separate from the confetti queue) */
+  magicQueue: MagicEvent[] = [];
 
   /* --- 🏪 the SHOP GARAGE — rides purchased in the Item Shop ---
    * world.cars indices of the garage cars WE appended (parked beside the
@@ -2203,6 +2208,7 @@ export class GameEngine {
     });
     this.treeHits = new Array(this.world.trees.length).fill(0);
     this.treeThuds.length = 0;
+    this.magicQueue.length = 0;
     this.rockHp = new Array(this.world.rocks.length).fill(ROCK_HITS);
     this.felled.clear(); this.brokenRocks.clear(); this.fellVersion++;
     this.fellTimes.clear(); this.fellDir.clear(); this.rockBreakAt.clear();
@@ -4156,7 +4162,8 @@ export class GameEngine {
     p.vy = 2.4; // tiny magic hop on arrival
     p.face = Math.atan2(dx, dz); // turn the body to face the blink direction
     sfx.blink();
-    this.fxQueue.push({ type: "confetti", x: p.x, y: 1.1, z: p.z, hue: 0.72 });
+    this.magic("vanish", "blink", sx, sz);
+    this.magic("arrive", "blink", p.x, p.z);
     this.toast("🌀 Poof! Teleported!", "good");
   }
 
@@ -4183,15 +4190,14 @@ export class GameEngine {
     this.powerPockets.push(def); // the gem waits here until usePower() unleashes it
     const d = POWERS[def];
     sfx.powerUp();
-    this.fxQueue.push({ type: "confetti", x, y: 1.3, z, hue: 0.75, kind: "power", power: 0.8 });
+    this.magic("pickup", d.kind, x, z);
     this.toast(`${d.emoji} ${d.name} collected! (${this.powerPockets.length}/${POWER_CARRY} pocketed) — press G to unleash the first, or tap its ✨ slot.`, "good");
   }
 
-  /** ✨ a power fires or fades — a burst in that power's own colours, two bursts at head and boots height */
-  private powerFx(kind: PowerKind, x: number, z: number, power = 0.8): void {
-    const k = ("p_" + kind) as FxKind;
-    this.fxQueue.push({ type: "confetti", x, y: 0.4, z, hue: 0.6, kind: k, power });
-    this.fxQueue.push({ type: "confetti", x, y: 1.6, z, hue: 0.6, kind: k, power: power * 0.6 });
+  /** ✨ queue a magic effect for MagicFx (capped so a long pause can never build a backlog) */
+  private magic(mode: MagicMode, pk: PowerKind, x: number, z: number, opts?: { y?: number; tx?: number; tz?: number }): void {
+    this.magicQueue.push({ mode, pk, x, z, ...opts });
+    if (this.magicQueue.length > 24) this.magicQueue.shift();
   }
   /** Activate a collected gem — called by usePowerAt() when the PLAYER picks the moment. */
   private activatePower(def: number, x: number, z: number) {
@@ -4212,7 +4218,7 @@ export class GameEngine {
     else if (d.kind === "sonic") sfx.zip();
     else if (d.kind === "jump") sfx.boing();
     else if (d.kind === "magnet") sfx.magnet();
-    this.powerFx(d.kind, x, z);
+    this.magic("cast", d.kind, x, z);
     this.toast(d.msg, "good");
     if (replaced) this.toast(`${replaced.emoji} ${replaced.name} cut short — one power runs at a time!`, "info");
     // fresh animal scent confuses the police — any hunt on us instantly breaks off
@@ -5346,7 +5352,7 @@ export class GameEngine {
       pw.active = false; pw.respawn = POWER_RESPAWN_S;
       c.boostT = CREW_BOOST_S; // ⚡ the gem supercharges the bot — watch them sprint
       if (this.mp) this.netEmit?.({ t: "pickup", kind: "power", id: pw.id });
-      this.fxQueue.push({ type: "confetti", x: pw.x, y: 1.2, z: pw.z, hue: 0.75, kind: "power" });
+      this.magic("pickup", POWERS[pw.def].kind, pw.x, pw.z, { tx: c.x, tz: c.z }); // the gem's light streams into the BOT
       if (near && this.botLootCd <= 0) {
         this.botLootCd = 4;
         this.toast(`✨ ${c.name} grabbed a ${POWERS[pw.def].name} gem — they're RUSHING now!`, "info");
@@ -7743,7 +7749,7 @@ export class GameEngine {
         const was = this.activePower;
         this.activePower = null;
         this.morphKind = null;
-        this.powerFx(was, this.player.x, this.player.z, 0.3);
+        this.magic("fade", was, this.player.x, this.player.z);
         this.toast(was === "morph" ? "🐒 Morph faded — you're a kid again!" : "✨ Your super power faded away.", "info");
       }
     }
