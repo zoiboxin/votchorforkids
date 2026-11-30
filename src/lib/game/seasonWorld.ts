@@ -101,7 +101,7 @@ const smooth01 = (k: number) => { const t = Math.min(1, Math.max(0, k)); return 
  *  flat near POIs & roads. The layered octaves read as REAL countryside:
  *  broad ridges (~600 u wavelength), rolling mounds (~180 u) and a fine bumpy
  *  skin (~55 u) — mountains stay in the rim band, villages stay buildable. */
-function makeSeasonTerrain(pois: SeasonPoi[], roads: RoadSeg[], wallR: number, snow = false) {
+function makeSeasonTerrain(pois: SeasonPoi[], roads: RoadSeg[], wallR: number, snow = false, v: { ox: number; oz: number; amp: number } = { ox: 0, oz: 0, amp: 1 }) {
   /* ❄ wind-sculpted SNOW DRIFTS — snow seasons only. Real snowfields are never
    * flat: the wind piles sharp-crested drifts (sastrugi) with soft hollows in
    * between. Domain-warped ridged waves (~45–110 u apart, well above the ground
@@ -116,7 +116,8 @@ function makeSeasonTerrain(pois: SeasonPoi[], roads: RoadSeg[], wallR: number, s
          + 0.26 * (ridge(wz * 0.083 - wx * 0.031 + 2.1) - 0.5)
          + 0.1 * Math.sin(x * 0.131 + 0.4) * Math.sin(z * 0.117 - 0.9);
   };
-  const base = (x: number, z: number) => (snow ? drifts(x, z) : 0) +
+  const base = (x: number, z: number) => (snow ? drifts(x, z) : 0) + v.amp * hills(x + v.ox, z + v.oz);
+  const hills = (x: number, z: number) =>
     3.1 * Math.sin(x * 0.0031 + z * 0.0027) * Math.cos(x * 0.0018 - z * 0.0035) +
     1.55 * Math.sin(x * 0.0063 + 1.7) * Math.sin(z * 0.0057 + 0.6) +
     0.9 * Math.sin(x * 0.0115 - z * 0.0092 + 2.4) * Math.cos(x * 0.0071 + z * 0.0121) +
@@ -206,6 +207,12 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
   const def = SEASON_BY_ID[seasonId] ?? SEASON_BY_ID.s1;
   const seed = 0x51ea50 ^ [...seasonId].reduce((a, c) => (a * 31 + c.charCodeAt(0)) | 0, 7);
   const rnd = mulberry32(seed);
+  /* 🗺 per-season LAYOUT: every season past S1 turns the same village network by its own angles, pushes the middle ring in or out and re-seeds the hills, so the 26 arenas are different places (S1 keeps its tuned map). A separate RNG, so nothing else in the generator shifts. */
+  const vr = mulberry32(seed ^ 0x9e3779b1);
+  const own = seasonId !== "s1";
+  const variant = own
+    ? { rotA: range(vr, 0, Math.PI * 2), rotB: range(vr, 0, Math.PI * 2), rotC: range(vr, 0, Math.PI * 2), rotR: range(vr, 0, Math.PI / 4), bScale: range(vr, 0.86, 1.14), ox: range(vr, -4000, 4000), oz: range(vr, -4000, 4000), amp: range(vr, 0.75, 1.4) }
+    : { rotA: 0, rotB: 0, rotC: 0, rotR: 0, bScale: 1, ox: 0, oz: 0, amp: 1 };
   const pal = def.pal;
 
   /* ---- arena scale: S1 is a tight 2×2 km village, the rest span 4×4 km.
@@ -244,18 +251,18 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
   const offRing = (i: number, pr: number) => (i % 2 ? 1 : -1) * (pr * PR + 15);
   for (let i = 0; i < ringA.length; i++) {
     const [r, type, pr] = ringA[i];
-    const a = (i / ringA.length) * Math.PI * 2 + range(rnd, -0.08, 0.08);
+    const a = (i / ringA.length) * Math.PI * 2 + range(rnd, -0.08, 0.08) + variant.rotA;
     const rr = r * K + offRing(i, pr);
     pushPoi(nameNext(), Math.cos(a) * rr, Math.sin(a) * rr, pr, type);
   }
   for (let i = 0; i < ringB.length; i++) {
     const [r, type, pr] = ringB[i];
-    const a = (i / ringB.length) * Math.PI * 2 + range(rnd, -0.1, 0.1) + 0.31;
-    pushPoi(nameNext(), Math.cos(a) * r * K, Math.sin(a) * r * K, pr, type);
+    const a = (i / ringB.length) * Math.PI * 2 + range(rnd, -0.1, 0.1) + 0.31 + variant.rotB;
+    pushPoi(nameNext(), Math.cos(a) * r * K * variant.bScale, Math.sin(a) * r * K * variant.bScale, pr, type);
   }
   for (let i = 0; i < ringC.length; i++) {
     const [r, type, pr] = ringC[i];
-    const a = (i / ringC.length) * Math.PI * 2 + range(rnd, -0.12, 0.12) + 0.52;
+    const a = (i / ringC.length) * Math.PI * 2 + range(rnd, -0.12, 0.12) + 0.52 + variant.rotC;
     const rr = r * K + offRing(i, pr);
     pushPoi(nameNext(), Math.cos(a) * rr, Math.sin(a) * rr, pr, type);
   }
@@ -270,7 +277,7 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
   const ringSegs = new Set<RoadSeg>();
   const chunk = 120 * Math.max(0.7, K);
   for (let i = 0; i < 8; i++) {
-    const a = (i / 8) * Math.PI * 2 + range(rnd, -0.06, 0.06);
+    const a = (i / 8) * Math.PI * 2 + range(rnd, -0.06, 0.06) + variant.rotR;
     radials.push(a);
     const r0 = 150, r1 = WALL_R - 40;
     const n = Math.max(1, Math.round((r1 - r0) / chunk));
@@ -332,7 +339,7 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
   }
 
   /* ---- terrain (needs POI heights) ---- */
-  const { base, terrain } = makeSeasonTerrain(pois, roads, WALL_R, !!def.pal.snow);
+  const { base, terrain } = makeSeasonTerrain(pois, roads, WALL_R, !!def.pal.snow, variant);
   for (const p of pois) p.h = base(p.x, p.z);
   // ⛰️ every road carries a graded profile: its END heights (snapped to a POI
   // plateau when the end lands inside one — stub roads melt INTO the square,
