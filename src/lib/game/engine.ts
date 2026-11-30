@@ -756,6 +756,8 @@ export class GameEngine {
   private carCrashCd = 0;
   /** 🚗 throttles wall-crash fx/sounds so a sliding car doesn't spam them */
   private carFxCd = 0;
+  /** 🌲 felled trunks that have not hit the ground yet — thud + leaf/snow burst fire when they land */
+  private treeThuds: { t: number; x: number; z: number }[] = [];
   private grindCd = 0;
 
   /* --- 🌐 multiplayer cars ---
@@ -2200,6 +2202,7 @@ export class GameEngine {
       c.r = gi < this.circleR0.length ? this.circleR0[gi] : 0.02;
     });
     this.treeHits = new Array(this.world.trees.length).fill(0);
+    this.treeThuds.length = 0;
     this.rockHp = new Array(this.world.rocks.length).fill(ROCK_HITS);
     this.felled.clear(); this.brokenRocks.clear(); this.fellVersion++;
     this.fellTimes.clear(); this.fellDir.clear(); this.rockBreakAt.clear();
@@ -5578,6 +5581,28 @@ export class GameEngine {
     return false;
   }
 
+  /** 🌲 a blow lands on a tree: a shake of leaves (or snow in snow seasons) drops from the crown */
+  private treeChopFx(x: number, z: number): void {
+    this.fxQueue.push({ type: "confetti", x, y: 3.2, z, hue: 0.6, kind: this.M.snow ? "dust" : "leaf", power: 0.35 });
+  }
+  /** 🌲 the last blow: a loud crack now, a thud + crown burst when the trunk reaches the ground */
+  private treeFellFx(x: number, z: number, near: boolean): void {
+    if (near) sfx.treeCrack();
+    this.treeThuds.push({ t: this.elapsed + TREE_FALL_S * 0.92, x, z });
+  }
+  private stepTreeThuds(): void {
+    if (this.treeThuds.length === 0) return;
+    const p = this.player;
+    for (let i = this.treeThuds.length - 1; i >= 0; i--) {
+      const th = this.treeThuds[i];
+      if (this.elapsed < th.t) continue;
+      this.treeThuds.splice(i, 1);
+      const d = Math.hypot(th.x - p.x, th.z - p.z);
+      this.fxQueue.push({ type: "confetti", x: th.x, y: 0.4, z: th.z, hue: 0.6, kind: this.M.snow ? "dust" : "leaf", power: 0.9 });
+      this.fxQueue.push({ type: "confetti", x: th.x, y: 0.3, z: th.z, hue: 0.09, power: 0.2 });
+      if (d < 55) { sfx.treeThud(1 - d / 55); if (d < 22) this.addShake(0.3 * (1 - d / 22)); }
+    }
+  }
   /** 🪓 Bot chop — same shudder/timber animation as the player's swing, but the
    *  wood goes to the bot's own pockets (i.e. nowhere — no player resources). */
   private chopTreeBot(i: number, dx: number, dz: number, by: Crew, near: boolean) {
@@ -5585,6 +5610,7 @@ export class GameEngine {
     this.treeHits[i] = (this.treeHits[i] ?? 0) + 1;
     if (near) { sfx.chop(); this.addShake(0.12); }
     this.fxQueue.push({ type: "confetti", x: t.x, y: 1.6, z: t.z, hue: 0.09 });
+    if (near) this.treeChopFx(t.x, t.z);
     const dl = Math.hypot(dx, dz) || 1;
     this.lastChop = { i, dx: dx / dl, dz: dz / dl }; // shudder away from the chopper
     this.chopVersion++;
@@ -5594,6 +5620,7 @@ export class GameEngine {
       this.world.circles[i].r = 0.24; // only the stump blocks now
       this.fellTimes.set(i, this.elapsed);
       this.fellDir.set(i, Math.atan2(dx / dl, dz / dl));
+      this.treeFellFx(t.x, t.z, near);
       // 🎒 the bot pockets the same reward you'd get — it rides on their body now
       if (by.carry) by.carry.wood += WOOD_PER_TREE;
       if (near) {
@@ -6656,6 +6683,7 @@ export class GameEngine {
     this.treeHits[i] = (this.treeHits[i] ?? 0) + 1;
     sfx.chop();
     this.fxQueue.push({ type: "confetti", x: t.x, y: 1.6, z: t.z, hue: 0.09 });
+    this.treeChopFx(t.x, t.z);
     // 🪓 the struck tree SHUDDERS away from the axe — renderers read lastChop +
     // chopVersion and shake exactly that trunk & canopy (damped, then settled)
     this.lastChop = { i, dx, dz };
@@ -6677,6 +6705,7 @@ export class GameEngine {
       // the stump pops in only once the fall finishes (renderer reads fellTimes)
       this.fellTimes.set(i, this.elapsed);
       this.fellDir.set(i, Math.atan2(dx, dz));
+      this.treeFellFx(t.x, t.z, true);
       this.addShake(0.5); // 💥 BIG — a whole tree just came down
     }
   }
@@ -6713,14 +6742,16 @@ export class GameEngine {
     this.treeHits[i] = felled ? TREE_HITS : (this.treeHits[i] ?? 0) + 1;
     this.lastChop = { i, dx, dz };
     this.chopVersion++;
-    sfx.chop();
+    const nearT = dist2(t.x, t.z, this.player.x, this.player.z) < 50 * 50; // 🌐 a teammate's axe only rings within earshot
+    if (nearT) { sfx.chop(); this.treeChopFx(t.x, t.z); }
     if (felled && !this.felled.has(i)) {
       this.felled.add(i);
       this.fellVersion++;
       this.world.circles[i].r = 0.24; // only the stump blocks now
       this.fellTimes.set(i, this.elapsed);
       this.fellDir.set(i, Math.atan2(dx, dz));
-      sfx.smash();
+      if (nearT) sfx.smash();
+      this.treeFellFx(t.x, t.z, nearT);
     }
   }
 
@@ -7452,6 +7483,7 @@ export class GameEngine {
     this.stepCarPhysics(dt);
     this.stepRemoteCars(dt); // 🌐 remote-driven cars mirror their real driver
     this.carCrashCd = Math.max(0, this.carCrashCd - dt);
+    this.stepTreeThuds();
     this.carFxCd = Math.max(0, this.carFxCd - dt); this.grindCd = Math.max(0, this.grindCd - dt);
     // 🚗🚶 every moving vehicle floors pedestrians it catches — fall → lie → get up
     // (✈️ parked while we're still in the air — bumpers can't reach 62 u)

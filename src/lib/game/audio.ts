@@ -466,6 +466,10 @@ export const sfx = {
 
   /* ------- 7 Nights — horror set ------- */
   // axe bites wood
+  /** 🌲 the trunk gives way — long splintering crack */
+  treeCrack: () => { noise(0.35, 0.3, 1400, 0, false, "bandpass", 1.6, 3200); tone(240, 0.3, "sawtooth", 0.16, 90); [0, 0.07, 0.15].forEach((d) => noise(0.05, 0.28, 2200, d)); },
+  /** 🌲💥 timber hits the ground, k 0..1 by proximity */
+  treeThud: (k = 1) => { tone(58, 0.4, "sine", 0.55 * k + 0.1, 30); noise(0.35, 0.3 * k + 0.05, 380, 0, false, "lowpass", 0.8); noise(0.25, 0.14 * k, 1800, 0.05, false, "bandpass", 1.1); },
   chop: () => { tone(180, 0.07, "square", 0.4, 90); noise(0.06, 0.28, 900); },
   // hammer smashes stone
   smash: () => { tone(120, 0.09, "square", 0.45, 60); noise(0.09, 0.3, 500); tone(300, 0.05, "triangle", 0.2, undefined, 0.04); },
