@@ -69,6 +69,8 @@ export interface MapInfo {
   /** ❄ snow season — ground is snow with frozen ice ponds (footsteps, shading) */
   snow?: boolean;
   /** 🛣 road centre-line segments (seasonal arenas) — surface lookups */
+  /** ❄ 0..1 multiplier that keeps ice off roads / plazas (snow seasons) — pass to snowIceMask */
+  iceClear?: (x: number, z: number) => number;
   roadSegs?: readonly { x1: number; z1: number; x2: number; z2: number; w: number }[];
 }
 

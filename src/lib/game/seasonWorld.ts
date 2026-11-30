@@ -69,12 +69,16 @@ const sm01 = (a: number, b: number, x: number) => { const t = Math.min(1, Math.m
 /** 0 = powder snow … 1 = bare glazed ice. Frozen ponds ~50-140 u across where a
  *  warped low-frequency field peaks, biased toward hollows (meltwater pools and
  *  refreezes). SHARED by the ground shader and the footstep surface lookup so
- *  what you see is what you hear. `h` = terrain height at the point. */
-export function snowIceMask(x: number, z: number, h: number): number {
+ *  what you see is what you hear. `h` = terrain height at the point.
+ *  `clear` (0..1, see MapInfo.iceClear) keeps ice OFF roads, plazas and their
+ *  verges — the glazed sheet used to run straight across the tarmac and read as
+ *  a flooded road. */
+export function snowIceMask(x: number, z: number, h: number, clear = 1): number {
+  if (clear <= 0) return 0;
   const f = Math.sin(x * 0.0105 + Math.sin(z * 0.006) * 2.0) * Math.sin(z * 0.0128 - Math.cos(x * 0.0071) * 1.8)
           + 0.45 * Math.sin(x * 0.027 + 1.3) * Math.sin(z * 0.031 - 0.4);
   const low = 1 - sm01(-1.5, 1.5, h);
-  return sm01(0.7, 0.88, f + low * 0.18);
+  return sm01(0.7, 0.88, f + low * 0.18) * clear;
 }
 /** distance from (x,z) to the nearest road EDGE (≤ 0 = on the tarmac) */
 export function roadEdgeDist(segs: readonly { x1: number; z1: number; x2: number; z2: number; w: number }[], x: number, z: number): number {
@@ -234,10 +238,15 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
   ];
   let ni = 1;
   const nameNext = () => names[ni++ % names.length] ?? `Settlement ${ni}`;
+  /* 🛣 ring A and ring C towns used to be centred EXACTLY on their ring road, so the
+   * landmark / anchor house at the plaza centre stood in the middle of the tarmac.
+   * Alternate them just inside / outside the ring so the road skirts the plaza. */
+  const offRing = (i: number, pr: number) => (i % 2 ? 1 : -1) * (pr * PR + 15);
   for (let i = 0; i < ringA.length; i++) {
     const [r, type, pr] = ringA[i];
     const a = (i / ringA.length) * Math.PI * 2 + range(rnd, -0.08, 0.08);
-    pushPoi(nameNext(), Math.cos(a) * r * K, Math.sin(a) * r * K, pr, type);
+    const rr = r * K + offRing(i, pr);
+    pushPoi(nameNext(), Math.cos(a) * rr, Math.sin(a) * rr, pr, type);
   }
   for (let i = 0; i < ringB.length; i++) {
     const [r, type, pr] = ringB[i];
@@ -247,7 +256,8 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
   for (let i = 0; i < ringC.length; i++) {
     const [r, type, pr] = ringC[i];
     const a = (i / ringC.length) * Math.PI * 2 + range(rnd, -0.12, 0.12) + 0.52;
-    pushPoi(nameNext(), Math.cos(a) * r * K, Math.sin(a) * r * K, pr, type);
+    const rr = r * K + offRing(i, pr);
+    pushPoi(nameNext(), Math.cos(a) * rr, Math.sin(a) * rr, pr, type);
   }
 
   /* ---- roads: 8 radials + 2 ring roads + POI stubs ----
@@ -283,6 +293,25 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
   };
   ringRoad(520 * K);
   ringRoad(1620 * K);
+  /* 🛣 safety net: a town whose plaza overlaps a radial / ring road is slid sideways until
+   * the tarmac skirts its edge (some ring-B / ring-C angles landed ON a radial) */
+  for (const p of pois) {
+    if (p.type === "capital") continue;
+    for (let pass = 0; pass < 4; pass++) {
+      let near: RoadSeg | null = null, nd = Infinity;
+      for (const seg of roads) { const d = roadDist(p.x, p.z, seg) - seg.w / 2; if (d < nd) { nd = d; near = seg; } }
+      const want = p.r + 14;
+      if (!near || nd >= want) break;
+      const vx = near.x2 - near.x1, vz = near.z2 - near.z1;
+      const L2 = vx * vx + vz * vz || 1;
+      const t = Math.max(0, Math.min(1, ((p.x - near.x1) * vx + (p.z - near.z1) * vz) / L2));
+      let ox = p.x - (near.x1 + vx * t), oz = p.z - (near.z1 + vz * t);
+      let ol = Math.hypot(ox, oz);
+      if (ol < 0.5) { const sl = Math.sqrt(L2); ox = -vz / sl; oz = vx / sl; ol = 1; } // dead centre — step off perpendicular
+      const push = want - nd;
+      p.x += (ox / ol) * push; p.z += (oz / ol) * push;
+    }
+  }
   for (const p of pois) {
     const pr = Math.hypot(p.x, p.z);
     if (pr < 200) continue; // the capital already owns every radial head
@@ -295,7 +324,11 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
     }
     const rx = Math.cos(best), rz = Math.sin(best);
     const along = p.x * rx + p.z * rz;
-    roads.push({ x1: rx * along, z1: rz * along, x2: p.x, z2: p.z, w: 8, h: 0 });
+    // stop the stub at the plaza's edge ring (0.4 r from the centre) so the centrepiece never stands on the tarmac
+    const sx = rx * along, sz = rz * along;
+    const sl = Math.hypot(p.x - sx, p.z - sz);
+    const stop = p.r * 0.4;
+    if (sl > stop + 6) roads.push({ x1: sx, z1: sz, x2: sx + ((p.x - sx) / sl) * (sl - stop), z2: sz + ((p.z - sz) / sl) * (sl - stop), w: 8, h: 0 });
   }
 
   /* ---- terrain (needs POI heights) ---- */
@@ -317,6 +350,17 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
     seg.h = (seg.h1 + seg.h2) / 2;
   }
 
+  /* ❄ ice clearance: 0 on / beside roads and inside plazas, easing to 1 further out */
+  const iceClear = (x: number, z: number): number => {
+    let f = sm01(14, 34, roadEdgeDist(roads, x, z));
+    if (f <= 0) return 0;
+    for (const p of pois) {
+      const d = Math.hypot(x - p.x, z - p.z);
+      if (d < p.r * 1.7) f = Math.min(f, sm01(p.r * 1.05, p.r * 1.7, d));
+    }
+    return f;
+  };
+  const visibleIce = (x: number, z: number): number => snowIceMask(x, z, terrain(x, z), iceClear(x, z));
   /* ---- buildings ---- */
   const buildings: Building[] = [];
   const glb: GlbPlace[] = [];
@@ -390,6 +434,11 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
 
     const place = (a: SeasonAssetDef | undefined, x: number, z: number, rot: number, dy?: number) => {
       if (!a || a.role === "terrain") return; // ground programs are never spawned as props
+      if (a.role === "building" || a.role === "landmark") { // no house straddles the tarmac: its footprint must clear every road edge
+        const pad = a.role === "landmark" ? 7 : 4.5;
+        for (const seg of roads) if (roadDist(x, z, seg) < seg.w / 2 + pad) return;
+      }
+      if (def.pal.snow && (a.role === "tree" || a.role === "building" || a.role === "landmark") && visibleIce(x, z) > 0.2) return; // nothing is planted on / built into the glaze
       glb.push({ file: a.file, name: a.name, role: a.role, x, z, rot, s: 1, h: terrain(x, z), dy });
     };
     // a piece's FRONT face is +Z; offset d metres out of its front wall
@@ -651,6 +700,7 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
     if (blocked) continue;
     for (const seg of roads) if (roadDist(x, z, seg) < seg.w / 2 + 5) { blocked = true; break; }
     if (blocked) continue;
+    if (def.pal.snow && visibleIce(x, z) > 0.12) continue; // trees don't stand in the frozen ponds
     // dense forest bands mid-field, thinner near the rim
     const density = r < WALL_R * 0.35 ? 0.72 : r < WALL_R * 0.75 ? 0.94 : 0.85;
     if (rnd() > density) continue;
@@ -912,6 +962,7 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
     zones,
     snow: !!def.pal.snow,
     roadSegs: roads,
+    iceClear: def.pal.snow ? iceClear : undefined,
   };
 
   const world: SeasonWorld = {

@@ -426,7 +426,7 @@ function SeasonGround({ world }: { world: SeasonWorld }) {
         // ❄ frozen ponds & glazed flats — blobs of bare ice where a low-frequency
         // field peaks, biased to hollows (meltwater pools, refreezes). Field =
         // two warped sine products (≈ 60–160 u blobs), thresholded to a soft edge.
-        const m = snowIceMask(x, z, h); // shared with the footstep surface lookup
+        const m = snowIceMask(x, z, h, world.map.iceClear?.(x, z) ?? 1); // shared with the footstep surface lookup
         ice[i] = m;
         if (m > 0) { tmp.lerp(iceLite, Math.min(1, m * 1.6)); tmp.lerp(iceCol, Math.max(0, m - 0.35) * 1.45); }
         if (n2 > 0.42) tmp.lerp(dirt, 0.16 * (1 - m)); // windblown crust, subtler than the old mud tint

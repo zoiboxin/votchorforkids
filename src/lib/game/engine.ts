@@ -7192,7 +7192,7 @@ export class GameEngine {
     const M = this.M;
     if (M.snow) {
       if (M.roadSegs && roadEdgeDist(M.roadSegs, x, z) < 0.4) return "slush"; // ploughed, wet tarmac
-      return snowIceMask(x, z, M.terrain(x, z)) > 0.45 ? "ice" : "snow";
+      return snowIceMask(x, z, M.terrain(x, z), M.iceClear?.(x, z) ?? 1) > 0.45 ? "ice" : "snow";
     }
     if (M.roadSegs) return roadEdgeDist(M.roadSegs, x, z) < 0.4 ? "hard" : "dirt";
     return zone === "City" || zone === "Graveyard" ? (Math.hypot(x, z) > 150 ? "dirt" : "hard") : "dirt";
