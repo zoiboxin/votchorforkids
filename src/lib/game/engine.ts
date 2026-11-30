@@ -9282,6 +9282,7 @@ export class GameEngine {
     if (d2 > 2.4 * 2.4) return;
     this.hp = Math.max(0, this.hp - CLAW_DMG);
     this.hurtT = HURT_FLASH_S;
+    this.fxQueue.push({ type: "confetti", x: this.player.x, y: 1.2, z: this.player.z, hue: 0.98, kind: "blood", power: 0.9 });
     this.addShake(0.5); // 💥 MEDIUM-LARGE — a beast just tore into you
     const dx = this.player.x - x, dz = this.player.z - z, dl = Math.hypot(dx, dz) || 1;
     this.player.vx = (dx / dl) * 10; this.player.vz = (dz / dl) * 10; this.player.vy = 4.5;
@@ -9319,6 +9320,7 @@ export class GameEngine {
     }
     this.hp = Math.max(0, this.hp - amount);
     this.hurtT = HURT_FLASH_S;
+    this.fxQueue.push({ type: "confetti", x: this.player.x, y: 1.2, z: this.player.z, hue: 0.98, kind: "blood", power: Math.min(1, 0.3 + amount / 40) }); // 🩸 the wound shows on the victim's own screen too
     if (pvp) {
       this.player.vx += nx * 6.5; this.player.vz += nz * 6.5; // shove — duels keep their distance
       this.addShake(0.32);
