@@ -151,7 +151,13 @@ function chatTime(ts: number): string {
   return new Date(ts).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
 
-function GlobalChatDock({ name, placement }: { name: string; placement: "rail" | "dock" }) {
+function GlobalChatDock({ name, placement, stageEl, onFullChange }: {
+  name: string;
+  placement: "rail" | "dock";
+  /** the lobby's centre stage — the expanded chat renders INSIDE it (menu + side icons stay visible) */
+  stageEl?: HTMLElement | null;
+  onFullChange?: (full: boolean) => void;
+}) {
   const [chat, setChat] = useState<ChatMsg[]>([]);
   const [draft, setDraft] = useState("");
   const [open, setOpen] = useState(false);
@@ -191,7 +197,8 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
   const [stamps, setStamps] = useState(false);
   const [blocked, setBlocked] = useState<string[]>([]);
   /* 🖥 full-page chat · ⋯ per-message action menu · 🚩 reported line ids · manual mute box */
-  const [full, setFull] = useState(false);
+  const [full, setFullRaw] = useState(false);
+  const setFull = (v: boolean) => { setFullRaw(v); onFullChange?.(v); };
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [reported, setReported] = useState<string[]>([]);
   const [manualName, setManualName] = useState("");
@@ -389,6 +396,7 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
     const next = !open;
     openRef.current = next;
     setOpen(next);
+    if (!next && full) setFull(false); // closing the chat also leaves the expanded page
     if (next) setUnread(0); // seen — the badge clears
   };
 
@@ -717,42 +725,54 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
         </motion.div>
       )}
 
-      {/* 🖥 full-page chat — portaled to <body> so no transformed ancestor can clip it */}
-      {open && full && typeof document !== "undefined" && createPortal(
-        <div role="dialog" aria-modal="true" aria-label="Global chat — full page" className="fixed inset-0 z-[90] flex flex-col bg-slate-950/95 backdrop-blur-md">
-          <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-orange-800 via-orange-600 to-orange-800 px-4 py-2 ring-1 ring-inset ring-white/25">
-            <span className="flex items-center gap-2 text-xs font-black uppercase tracking-[0.2em] text-white">
-              <MessageSquare size={16} /> Global chat
-              {onlinePill}
-            </span>
-            <span className="flex items-center gap-3">
-              {settingsToggle}
-              <button onClick={() => { sfx.click(); closeFull(); }} aria-label="Back to the small chat" title="Minimize (Esc)" className="rounded p-1 text-white/85 transition-colors hover:bg-black/25 hover:text-white">
-                <Minimize2 size={16} />
-              </button>
-              <button onClick={() => { closeFull(); toggle(); }} aria-label="Close global chat" className="rounded p-1 text-white/85 transition-colors hover:bg-black/25 hover:text-white">
-                <X size={16} />
-              </button>
-            </span>
-          </div>
-          <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col md:flex-row">
-            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-              {messagesBody}
-              {restrictionBar}
-              {composer}
+      {/* 🖥 expanded chat — a PAGE-style panel rendered into the lobby's centre stage (like the
+          Battle Pass page): the top menu bar, the left Season/Suggested/Daily icons, this Chat
+          icon and the play buttons all stay visible around it. */}
+      {open && full && stageEl && createPortal(
+        <motion.div
+          role="region"
+          aria-label="Global chat — expanded"
+          initial={{ opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{ duration: 0.15 }}
+          className="absolute inset-0 z-30 flex"
+        >
+          <Panel className="flex min-h-0 w-full flex-col bg-slate-950/90">
+            <Strip
+              right={
+                <span className="flex items-center gap-3">
+                  {onlinePill}
+                  {settingsToggle}
+                  <button onClick={() => { sfx.click(); closeFull(); }} aria-label="Back to the small chat" title="Back to the small chat (Esc)" className="rounded p-0.5 text-white/85 transition-colors hover:bg-black/25 hover:text-white">
+                    <Minimize2 size={15} />
+                  </button>
+                  <button onClick={toggle} aria-label="Close global chat" className="rounded p-0.5 text-white/85 transition-colors hover:bg-black/25 hover:text-white">
+                    <X size={15} />
+                  </button>
+                </span>
+              }
+            >
+              <span className="flex items-center gap-2"><MessageSquare size={13} /> Global chat</span>
+            </Strip>
+            <div className="flex min-h-0 flex-1 flex-col md:flex-row">
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                {messagesBody}
+                {restrictionBar}
+                {composer}
+              </div>
+              {showSettings && (
+                <aside className="flex max-h-[45%] min-h-0 w-full shrink-0 flex-col border-t border-white/10 md:max-h-none md:w-80 md:border-l md:border-t-0">
+                  <div className="flex items-center justify-between border-b border-white/10 px-2.5 py-1.5">
+                    <span className="text-[10px] font-black uppercase tracking-[0.2em] text-orange-300/90">Chat settings</span>
+                    <button onClick={() => setShowSettings(false)} aria-label="Close chat settings" className="rounded p-0.5 text-white/60 hover:bg-white/10 hover:text-white"><X size={13} /></button>
+                  </div>
+                  {settingsBody}
+                </aside>
+              )}
             </div>
-            {showSettings && (
-              <aside className="flex max-h-[45vh] min-h-0 w-full shrink-0 flex-col border-t border-white/10 md:max-h-none md:w-80 md:border-l md:border-t-0">
-                <div className="flex items-center justify-between border-b border-white/10 px-2.5 py-1.5">
-                  <span className="text-[10px] font-black uppercase tracking-[0.2em] text-orange-300/90">Chat settings</span>
-                  <button onClick={() => setShowSettings(false)} aria-label="Close chat settings" className="rounded p-0.5 text-white/60 hover:bg-white/10 hover:text-white"><X size={13} /></button>
-                </div>
-                {settingsBody}
-              </aside>
-            )}
-          </div>
-        </div>,
-        document.body,
+          </Panel>
+        </motion.div>,
+        stageEl,
       )}
     </div>
   );
@@ -1057,6 +1077,19 @@ export function Landing({ onQuickPlay }: { onQuickPlay?: () => void }) {
     setScreen(id);
   };
 
+  /* 💬 the expanded chat renders INSIDE the centre stage, so the menu + rails never disappear */
+  const [chatFull, setChatFull] = useState(false);
+  /* ONE chat dock per breakpoint: both used to mount (one hidden by CSS), which opened two socket
+   * connections per tab — the online count was doubled and every message rang the bell twice */
+  const [wide, setWide] = useState<boolean | null>(null);
+  useEffect(() => {
+    const mq = window.matchMedia("(min-width: 1024px)");
+    const on = () => setWide(mq.matches);
+    on();
+    mq.addEventListener("change", on);
+    return () => mq.removeEventListener("change", on);
+  }, []);
+  const [stageEl, setStageEl] = useState<HTMLDivElement | null>(null);
   const doneCount = daily.tasks.filter((t) => t.done).length;
 
   /* the left rail — three full pages reachable from icons (badges live on them) */
@@ -1223,9 +1256,10 @@ export function Landing({ onQuickPlay }: { onQuickPlay?: () => void }) {
              all line up like the big-game lobbies. */}
         <section
           aria-label="Your survivor — drag to spin"
-          className="relative order-1 h-[44vh] min-h-[300px] w-full lg:order-2 lg:h-auto lg:min-h-0 lg:flex-1"
+          className={`relative order-1 w-full lg:order-2 lg:h-auto lg:min-h-0 lg:flex-1 ${chatFull ? "h-[68vh] min-h-[420px]" : "h-[44vh] min-h-[300px]"}`}
         >
           {/* name plate + rank pill (Fortnite center-stage) */}
+          {!chatFull && (<>
           <div className="pointer-events-none absolute left-1/2 top-0 z-20 -translate-x-1/2 text-center">
             <div className="pointer-events-auto flex items-center gap-2 rounded-full bg-slate-950/75 px-4 py-1.5 ring-1 ring-white/20 backdrop-blur">
               {rank.id === "legend" && <Crown size={15} className="shrink-0 text-yellow-300" />}
@@ -1254,13 +1288,16 @@ export function Landing({ onQuickPlay }: { onQuickPlay?: () => void }) {
           <div className="absolute inset-0">
             <LobbyStage look={look} />
           </div>
+          </>)}
+          {/* portal target for the expanded chat page (click-through while the chat is small) */}
+          <div ref={setStageEl} className={`absolute inset-0 ${chatFull ? "z-30" : "pointer-events-none"}`} />
         </section>
 
         {/* -------- right rail: the chat icon rides UP opposite the Season icon --------
              Same rail-icon style, same top offset (mt-8) as the left rail — mirrored.
              Its panel opens DOWNWARD from a fixed spot under the header (placement="rail"). */}
         <div className="order-3 hidden shrink-0 lg:order-3 lg:mt-8 lg:flex lg:w-14 lg:flex-col lg:items-center">
-          <GlobalChatDock name={playerName} placement="rail" />
+          {wide === true && <GlobalChatDock name={playerName} placement="rail" stageEl={stageEl} onFullChange={setChatFull} />}
         </div>
       </main>
 
@@ -1269,7 +1306,7 @@ export function Landing({ onQuickPlay }: { onQuickPlay?: () => void }) {
         <div className="relative flex flex-col gap-2 lg:w-80">
           {/* mobile keeps the chat dock here — desktop moved it to the right rail */}
           <div className="flex items-center justify-end gap-3 lg:hidden">
-            <GlobalChatDock name={playerName} placement="dock" />
+            {wide === false && <GlobalChatDock name={playerName} placement="dock" stageEl={stageEl} onFullChange={setChatFull} />}
           </div>
           {/* desktop: controller-style hints */}
           <div className="hidden items-center justify-end gap-3 text-[10px] font-bold text-white/45 lg:flex">
