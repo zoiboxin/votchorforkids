@@ -425,6 +425,17 @@ export const sfx = {
     if (k > 0.45) tone(110, 0.12, "square", 0.18 * k, 55, 0.04);
   },
   caught: () => { tone(392, 0.3, "sawtooth", 0.3, 180); tone(311, 0.4, "sawtooth", 0.25, 140, 0.15); },
+  /** 🚗💥 vehicle impact, k 0..1: light thump → metal crunch → glass + boom. Replaces the flat bonk for real crashes. */
+  carCrash: (k = 0.5) => {
+    tone(150 - 70 * k, 0.12 + 0.2 * k, "square", 0.3 + 0.25 * k, 60);          // body thump
+    noise(0.16 + 0.22 * k, 0.22 + 0.22 * k, 420, 0, false, "lowpass", 0.8);    // low rumble
+    noise(0.1 + 0.12 * k, 0.12 + 0.16 * k, 1800, 0.01, false, "bandpass", 1.4); // metal crunch
+    if (k > 0.35) tone(820, 0.1, "square", 0.07 * k, 240, 0.03);               // buckling panel
+    if (k > 0.6) { [3200, 4100, 5200].forEach((f, i) => tone(f, 0.12, "sine", 0.05, f * 0.7, 0.05 + i * 0.045)); noise(0.3, 0.1, 5000, 0.06, false, "highpass"); } // glass
+    if (k > 0.75) tone(48, 0.55, "sine", 0.55, 28, 0.02);                      // deep boom
+  },
+  /** 🚗⚡ metal dragging along a wall */
+  grind: () => { noise(0.22, 0.1, 1500, 0, false, "bandpass", 2.4, 3200); tone(190, 0.18, "sawtooth", 0.05, 120); },
   bonk: () => { tone(196, 0.16, "square", 0.4, 98); tone(311, 0.1, "triangle", 0.22, undefined, 0.05); noise(0.06, 0.12, 700); }, // car clonk + dizzy wobble
   rescue: () => [659, 784, 988].forEach((f, i) => tone(f, 0.14, "sine", 0.4, undefined, i * 0.08)),
   // 🧟 zombie — random between a moan, a rattling gurgle and a hungry snarl

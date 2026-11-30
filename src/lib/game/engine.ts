@@ -428,7 +428,7 @@ export interface CoastCar {
 /** 🎇 world FX — confetti = physical chips (harvest/hits), soul = a rising wisp
  *  burst that plays when a beast of the night is CUT DOWN (the kill finisher) */
 /** `kind` (optional) picks a purpose-built particle look in Entities.Confetti; without it the legacy hue → palette guess applies */
-export type FxKind = "blood" | "ichor" | "spark" | "dust" | "power" | "coin" | "leaf";
+export type FxKind = "blood" | "ichor" | "spark" | "dust" | "power" | "coin" | "leaf" | "smoke" | "debris";
 export interface Fx { type: "confetti" | "soul"; x: number; y: number; z: number; hue: number; kind?: FxKind; /** 0..1 intensity (default 0.5) */ power?: number }
 
 /** 🚗🚶 the fields any walkable soul carries into the shared knockdown system —
@@ -754,6 +754,9 @@ export class GameEngine {
   carCoast = new Map<number, CoastCar>();
   /** 🚗💥 shared crunch-sound throttle — several cars can collide the same frame */
   private carCrashCd = 0;
+  /** 🚗 throttles wall-crash fx/sounds so a sliding car doesn't spam them */
+  private carFxCd = 0;
+  private grindCd = 0;
 
   /* --- 🌐 multiplayer cars ---
    * remoteDriven: car idx → the latest streamed pose from its REAL driver
@@ -2918,6 +2921,30 @@ export class GameEngine {
    * into a natural slide along the wall. Returns how far the body was shoved (the
    * caller spends it as scrape speed loss).
    */
+  /** 🚗💥 a car meets a wall / building / tree at `pre` u/s: sparks → debris → smoke and a matching crunch, scaled by speed.
+   *  `you` = the player's own car (always heard + felt); others only within earshot. */
+  private carWallImpact(x: number, z: number, rot: number, pre: number, you: boolean): void {
+    const sp = Math.abs(pre);
+    if (sp < 5 || this.carFxCd > 0) return;
+    if (!you && dist2(x, z, this.player.x, this.player.z) > 45 * 45) return;
+    const k = Math.max(0, Math.min(1, (sp - 5) / 20));
+    this.carFxCd = sp > 12 ? 0.45 : 0.25;
+    const dir = pre >= 0 ? 1 : -1;
+    const cx = x + Math.sin(rot) * dir * 1.8, cz = z + Math.cos(rot) * dir * 1.8;
+    sfx.carCrash(k);
+    this.fxQueue.push({ type: "confetti", x: cx, y: 0.7, z: cz, hue: 0.08, kind: "spark", power: 0.3 + k * 0.7 });
+    if (k > 0.3) this.fxQueue.push({ type: "confetti", x: cx, y: 0.8, z: cz, hue: 0.6, kind: "debris", power: k });
+    if (k > 0.55) this.fxQueue.push({ type: "confetti", x: cx, y: 1.0, z: cz, hue: 0.6, kind: "smoke", power: k });
+    if (you) this.addShake(Math.min(0.75, 0.15 + k * 0.55));
+  }
+  /** 🚗⚡ sliding along a wall at speed — a thin trail of sparks and a metal grind */
+  private carGrind(x: number, z: number, rot: number, v: number): void {
+    if (Math.abs(v) < 6 || this.grindCd > 0) return;
+    this.grindCd = 0.14;
+    const dir = v >= 0 ? 1 : -1;
+    this.fxQueue.push({ type: "confetti", x: x + Math.sin(rot) * dir * 1.2, y: 0.5, z: z + Math.cos(rot) * dir * 1.2, hue: 0.08, kind: "spark", power: 0.1 });
+    if (Math.random() < 0.5) sfx.grind();
+  }
   private resolveCarBody(d: CarPose): number {
     const ax = VEHICLE_AXLE[d.t % VEHICLE_AXLE.length];
     const axR = VEHICLE_AXLE_R[d.t % VEHICLE_AXLE_R.length];
@@ -2993,11 +3020,14 @@ export class GameEngine {
       const jImp = closing * CAR_HIT_TRANSFER;
       // a proper crunch deserves a sound when it lands near the player
       if (closing > 3 && this.carCrashCd <= 0 && dist2(a.x, a.z, this.player.x, this.player.z) < 42 * 42) {
-        this.carCrashCd = 0.35; sfx.bonk();
+        this.carCrashCd = 0.35;
+        if (closing > 6) sfx.carCrash(Math.min(1, (closing - 3) / 16)); else sfx.bonk();
       }
       // 💥 a HARD crash throws sparks + a bigger beat — the accident should READ
       if (closing > 6) {
         this.fxQueue.push({ type: "confetti", x: cx, y: 0.9, z: cz, hue: 0.08, kind: "spark", power: 0.7 }); // orange spark burst
+        this.fxQueue.push({ type: "confetti", x: cx, y: 0.8, z: cz, hue: 0.6, kind: "debris", power: Math.min(1, closing / 14) });
+        if (closing > 10) this.fxQueue.push({ type: "confetti", x: cx, y: 1.0, z: cz, hue: 0.6, kind: "smoke", power: Math.min(1, closing / 16) });
         if (closing > 9) this.addShake(Math.min(0.5, 0.2 + closing * 0.02));
       }
       // 🧑‍✈️ the struck car has a LIVE driver (you or a bot joyrider) — hand the
@@ -3406,7 +3436,10 @@ export class GameEngine {
     // the old per-frame 0.82 multiplier braked ~4× harder on a 144 Hz screen).
     // A clean car-to-car impulse already took our momentum — don't double-punish
     // the same crash, so the scrape damp skips on the frame of a hand-over.
-    if (scrape > 0.004 && !carHit) { d.v *= Math.exp(-dt * 12); if (d.hitT <= 0) this.addShake(0.16); d.hitT = 0.35; }
+    if (scrape > 0.004 && !carHit) {
+      if (d.hitT <= 0) this.carWallImpact(d.x, d.z, d.rot, preV, true); else this.carGrind(d.x, d.z, d.rot, preV);
+      d.v *= Math.exp(-dt * 12); if (d.hitT <= 0) this.addShake(0.16); d.hitT = 0.35;
+    }
     const rr = Math.hypot(d.x, d.z);
     if (rr > this.M.wallR) {
       d.x *= this.M.wallR / rr; d.z *= this.M.wallR / rr;
@@ -5657,7 +5690,10 @@ export class GameEngine {
     // 🚗💥 bots ram parked cars too — same momentum hand-over the player gets
     const botCarHit = this.transferCarMomentum(d, Math.sin(d.rot) * preV, Math.cos(d.rot) * preV);
     if (botCarHit) { d.v -= botCarHit.j; d.hitT = 0.35; }
-    if (scrape > 0.004 && !botCarHit) { d.v *= Math.exp(-dt * 12); d.hitT = 0.35; }
+    if (scrape > 0.004 && !botCarHit) {
+      if (d.hitT <= 0) this.carWallImpact(d.x, d.z, d.rot, preV, false);
+      d.v *= Math.exp(-dt * 12); d.hitT = 0.35;
+    }
     const rr = Math.hypot(d.x, d.z);
     if (rr > this.M.wallR) { d.x *= this.M.wallR / rr; d.z *= this.M.wallR / rr; }
     // 🚦 ring-road traffic & police vans are solid for BOT drivers too — a joyrider
@@ -7416,6 +7452,7 @@ export class GameEngine {
     this.stepCarPhysics(dt);
     this.stepRemoteCars(dt); // 🌐 remote-driven cars mirror their real driver
     this.carCrashCd = Math.max(0, this.carCrashCd - dt);
+    this.carFxCd = Math.max(0, this.carFxCd - dt); this.grindCd = Math.max(0, this.grindCd - dt);
     // 🚗🚶 every moving vehicle floors pedestrians it catches — fall → lie → get up
     // (✈️ parked while we're still in the air — bumpers can't reach 62 u)
     if (!this.deploy) this.carVsPeds(dt);
