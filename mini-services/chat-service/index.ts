@@ -1,3 +1,4 @@
+import { scanText, SEED_BLOCK, SEED_FLAG } from "./filter";
 import { createServer } from "http";
 import { Server } from "socket.io";
 import { Database } from "bun:sqlite";
@@ -64,6 +65,12 @@ const ADMIN_KEY = process.env.CHAT_ADMIN_KEY || "7nights-cpanel-chat-key-v1";
 const STRIKE_WINDOW_MS = 10 * 60 * 1000; // strikes counted in rolling 10 min
 const STRIKE_LIMIT = 3; // strikes before the auto-mute
 const AUTO_MUTE_MS = 30 * 60 * 1000; // the strike punish: 30 min silence
+const REPORT_WINDOW_MS = 30 * 60 * 1000; // reports older than this stop counting
+const REPORT_MUTE_AT = 3; // distinct reporters before the auto-mute
+const REPORT_MUTE_MS = 15 * 60 * 1000;
+const REPORT_MUTE_REASON = "Muted: reported by several players for abusive behavior";
+const REPORT_PER_MIN = 5; // per socket — stops report spam
+const reportRate = new Map<string, number[]>();
 const AUTO_MUTE_REASON = "Auto-muted: repeated abusive language";
 
 const CHAT_PORT = 3003; // socket.io surface — clients reach it via Caddy
@@ -92,18 +99,23 @@ db.exec(
   "CREATE TABLE IF NOT EXISTS chat_banned (name TEXT PRIMARY KEY, reason TEXT, at INTEGER NOT NULL)"
 );
 
-/* starter abusive-language filter — the admin extends it from /cpanel_app */
-const seededWords = db.query("SELECT COUNT(*) AS n FROM banned_words").get() as { n: number };
-if (seededWords.n === 0) {
-  const seeds = [
-    "fuck", "shit", "bitch", "asshole", "cunt", "dick", "bastard",
-    "nigger", "nigga", "faggot", "whore", "slut", "retard", "rape",
-  ];
-  const ins = db.query("INSERT OR IGNORE INTO banned_words (word, action, created_at) VALUES (?, 'block', ?)");
-  for (const w of seeds) ins.run(w, Date.now());
-  console.log(`🛡️ chat: seeded ${seeds.length} starter filter words`);
+/* starter abusive-language filter — the admin extends it from /cpanel_app.
+ * Seeds are merged ONCE per SEED_VERSION (INSERT OR IGNORE), so existing
+ * databases pick up new starter words without re-adding words an admin
+ * deliberately removed later, and without overriding admin-chosen actions. */
+const SEED_VERSION = 2;
+db.exec("CREATE TABLE IF NOT EXISTS meta (k TEXT PRIMARY KEY, v TEXT)");
+const seedRow = db.query("SELECT v FROM meta WHERE k = 'seed_version'").get() as { v: string } | null;
+if (!seedRow || Number(seedRow.v) < SEED_VERSION) {
+  const ins = db.query("INSERT OR IGNORE INTO banned_words (word, action, created_at) VALUES (?, ?, ?)");
+  for (const w of SEED_BLOCK) ins.run(w, "block", Date.now());
+  for (const w of SEED_FLAG) ins.run(w, "flag", Date.now());
+  db.run("INSERT OR REPLACE INTO meta (k, v) VALUES ('seed_version', ?)", [String(SEED_VERSION)]);
+  console.log(`chat filter seeds v${SEED_VERSION} merged (${SEED_BLOCK.length} block + ${SEED_FLAG.length} flag words)`);
 }
-
+db.exec(
+  "CREATE TABLE IF NOT EXISTS chat_reports (msg_id TEXT NOT NULL, reporter TEXT NOT NULL, target TEXT NOT NULL, msg TEXT, ts INTEGER NOT NULL, PRIMARY KEY (msg_id, reporter))"
+);
 /* drop anything past the 7-day window, then cap the table at ROW_CAP rows */
 const prune = () => {
   db.run("DELETE FROM messages WHERE ts < ?", [Date.now() - RETENTION_MS]);
@@ -185,21 +197,10 @@ const isChatBanned = (name: string) => {
     | null;
 };
 
-/** abusive-language scan — returns the matching word + its action, or null */
+/** abusive-language scan — returns the matching word + its action, or null (engine lives in filter.ts) */
 function scanWords(msg: string): { word: string; action: string } | null {
-  const lower = msg.toLowerCase().replace(/[013457$@]/g, (c) =>
-    ({ "0": "o", "1": "i", "3": "e", "4": "a", "5": "s", "7": "t", "$": "s", "@": "a" }[c] ?? c)
-  );
-  for (const { word, action } of wordRows()) {
-    const w = word.toLowerCase();
-    if (!w) continue;
-    // word-boundary regex so "class" never trips "ass"
-    const re = new RegExp(`(^|[^a-z])${w.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}([^a-z]|$)`, "i");
-    if (re.test(lower) || re.test(msg)) return { word, action };
-  }
-  return null;
+  return scanText(msg, wordRows());
 }
-
 /** rolling strike counter per socket — 3 abusive sends in 10 min → auto-mute */
 const strikes = new Map<string, number[]>();
 function addStrike(socketId: string): number {
@@ -269,6 +270,15 @@ const adminServer = createServer((req, res) => {
         return;
       }
 
+      /* player reports — newest first, plus distinct-reporter counts per target */
+      if (req.method === "GET" && url.pathname === "/admin/reports") {
+        const rows = db.query("SELECT msg_id AS id, target, msg, ts FROM chat_reports ORDER BY ts DESC LIMIT 200").all();
+        const counts = db
+          .query("SELECT target, COUNT(DISTINCT reporter) AS reporters, MAX(ts) AS last FROM chat_reports WHERE ts > ? GROUP BY target ORDER BY reporters DESC")
+          .all(Date.now() - REPORT_WINDOW_MS);
+        json(res, { ok: true, reports: rows, counts });
+        return;
+      }
       /* admin monitor feed — newest first, flagged included */
       if (req.method === "GET" && url.pathname === "/admin/chat") {
         const limit = Math.min(Math.max(Number(url.searchParams.get("limit")) || 150, 1), 500);
@@ -433,6 +443,12 @@ io.on("connection", (socket) => {
     const msg = typeof body.msg === "string" ? body.msg.trim().slice(0, MAX_MSG) : "";
     if (!msg) return;
 
+    /* an abusive NAME is abuse too — the line is refused until the player renames */
+    const nameHit = scanWords(name);
+    if (nameHit && nameHit.action === "block") {
+      socket.emit("chat:blocked", { word: nameHit.word, name: true, strikes: 0, limit: STRIKE_LIMIT });
+      return;
+    }
     /* 🛡️ chat-banned souls can't speak at all */
     const ban = isChatBanned(name);
     if (ban) {
@@ -489,8 +505,39 @@ io.on("connection", (socket) => {
     console.log(`chat: ${name}: ${msg}`);
   });
 
+  /* player reports: a real, still-stored line from the target; several independent
+   * reporters (distinct sockets) auto-mute the target for a short spell, and every report
+   * is kept for the admin panel (/admin/reports) */
+  socket.on("chat:report", (raw: unknown) => {
+    const body = (raw ?? {}) as { id?: unknown; by?: unknown };
+    const id = typeof body.id === "string" ? body.id.slice(0, 40) : "";
+    if (!id) return;
+    const now = Date.now();
+    const stamps = (reportRate.get(socket.id) ?? []).filter((t) => now - t < 60_000);
+    if (stamps.length >= REPORT_PER_MIN) return;
+    stamps.push(now);
+    reportRate.set(socket.id, stamps);
+    const row = db.query("SELECT name, msg FROM messages WHERE id = ?").get(id) as { name: string; msg: string } | null;
+    if (!row || row.name === "NightLine") return; // only real, stored lines can be reported
+    const by = typeof body.by === "string" ? body.by.trim().slice(0, MAX_NAME) : "";
+    if (by && by.toLowerCase() === row.name.toLowerCase()) return; // no self-reports
+    db.run("INSERT OR IGNORE INTO chat_reports (msg_id, reporter, target, msg, ts) VALUES (?, ?, ?, ?, ?)", [id, socket.id, row.name, row.msg, now]);
+    const distinct = db
+      .query("SELECT COUNT(DISTINCT reporter) AS n FROM chat_reports WHERE target = ? AND ts > ?")
+      .get(row.name, now - REPORT_WINDOW_MS) as { n: number };
+    console.log(`chat: REPORT ${row.name} (${distinct.n} reporters): ${row.msg.slice(0, 40)}`);
+    if (distinct.n >= REPORT_MUTE_AT && !isMuted(row.name)) {
+      db.run("INSERT OR REPLACE INTO muted_players (name, until, reason) VALUES (?, ?, ?)", [
+        row.name.toLowerCase(),
+        now + REPORT_MUTE_MS,
+        REPORT_MUTE_REASON,
+      ]);
+      console.log(`chat: ${row.name} auto-muted ${REPORT_MUTE_MS / 60000} min (reported by ${distinct.n} players)`);
+    }
+  });
   socket.on("disconnect", () => {
     rate.delete(socket.id);
+    reportRate.delete(socket.id);
     strikes.delete(socket.id);
     io.emit("chat:presence", { online: soulsOnline() });
     console.log(`chat: ${socket.id} left — ${soulsOnline()} online`);

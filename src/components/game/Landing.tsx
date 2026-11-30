@@ -31,11 +31,12 @@
  */
 
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { motion } from "framer-motion";
 import { io, type Socket } from "socket.io-client";
 import {
-  Bell, BellOff, CalendarDays, Clock, Cloud, CloudOff, CloudUpload, Crown,
-  Eraser, Info, MessageSquare, Pencil, Play, Send, Settings, Sparkles, Star,
+  ArrowLeft, Bell, BellOff, CalendarDays, Clock, Cloud, CloudOff, CloudUpload, Crown,
+  Eraser, Flag, Info, Maximize2, MessageSquare, Minimize2, MoreHorizontal, Pencil, Play, Send, Settings, ShieldCheck, Sparkles, Star,
   Users, UserX, X, Zap,
   type LucideIcon,
 } from "lucide-react";
@@ -189,6 +190,11 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
   const [bellOn, setBellOn] = useState(true);
   const [stamps, setStamps] = useState(false);
   const [blocked, setBlocked] = useState<string[]>([]);
+  /* 🖥 full-page chat · ⋯ per-message action menu · 🚩 reported line ids · manual mute box */
+  const [full, setFull] = useState(false);
+  const [menuFor, setMenuFor] = useState<string | null>(null);
+  const [reported, setReported] = useState<string[]>([]);
+  const [manualName, setManualName] = useState("");
   const bellRef = useRef(true);
   const blockedRef = useRef<string[]>([]);
   /* scroll offset saved before a history prepend — restored after render */
@@ -232,7 +238,24 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
     setBlocked(next);
     lsSet(CHAT_BLOCKED_KEY, JSON.stringify(next));
     setChat((c) => c.filter((m) => m.name !== who)); // vanish instantly
-    pushNote(`You blocked ${who} — their messages are hidden. Unblock in chat settings (gear).`, "block");
+    setMenuFor(null);
+    pushNote(`You muted ${who} — their messages are hidden for you. Unmute any time in chat settings (gear).`, "block");
+  };
+  /** 🚩 tell the relay about a bullying / abusive line — enough independent reports auto-mute the sender */
+  const reportUser = (m: ChatMsg) => {
+    const socket = socketRef.current;
+    if (!socket?.connected || reported.includes(m.id)) return;
+    socket.emit("chat:report", { id: m.id, name: m.name, msg: m.msg, by: meRef.current });
+    setReported((r) => [...r, m.id]);
+    setMenuFor(null);
+    sfx.click();
+    pushNote(`Reported ${m.name} to the moderators. You can also mute them so you stop seeing their messages.`, "block");
+  };
+  const muteByName = () => {
+    const who = manualName.trim().slice(0, 16);
+    if (!who || who.toLowerCase() === meRef.current.toLowerCase()) return;
+    blockUser(who);
+    setManualName("");
   };
   const unblockUser = (who: string) => {
     setBlocked(blockedRef.current.filter((n) => n !== who));
@@ -300,7 +323,11 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
     socket.on("chat:presence", (p: { online: number }) => setOnline(Math.max(1, p.online)));
 
     /* 🛡️ moderation events — the relay refused our message or cleaned one up */
-    socket.on("chat:blocked", (p: { word?: string; strikes?: number; limit?: number }) => {
+    socket.on("chat:blocked", (p: { word?: string; strikes?: number; limit?: number; name?: boolean }) => {
+      if (p.name) {
+        pushNote("Your survivor name contains a blocked word, so you can't chat. Change it in your Profile.", "block");
+        return;
+      }
       pushNote(
         `Message blocked — the word filter caught it${p.word ? ` ("${p.word}")` : ""}. Strike ${p.strikes ?? 1}/${p.limit ?? 3} — 3 strikes in 10 minutes auto-mute 30 minutes.`,
         "block",
@@ -329,6 +356,20 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
     }, 1000);
     return () => clearInterval(t);
   }, [muted]);
+
+  /* Esc leaves the full-page chat (first the per-message menu) */
+  useEffect(() => {
+    if (!full) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      e.stopPropagation();
+      if (menuFor) setMenuFor(null);
+      else if (showSettings) setShowSettings(false);
+      else setFull(false);
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [full, menuFor, showSettings]);
 
   /* keep the newest message in view while the panel is open — but after a
    * history prepend, restore the saved offset instead of jumping to bottom */
@@ -381,6 +422,228 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
     ? "absolute right-[calc(100%_+_10px)] top-7 z-40 w-[min(20rem,calc(100vw_-_2.5rem))]"
     : "absolute bottom-[calc(100%_+_10px)] right-0 z-40 w-[min(20rem,calc(100vw_-_2.5rem))]";
 
+  /* ---------- pieces shared by the small panel and the full-page chat ---------- */
+  const settingsToggle = (
+    <button
+      onClick={() => { sfx.click(); setShowSettings((v) => !v); }}
+      aria-label="Chat settings"
+      aria-expanded={showSettings}
+      title="Chat settings"
+      className={`rounded p-0.5 transition-colors hover:bg-black/25 ${showSettings ? "bg-black/35 text-white" : "text-white/85 hover:text-white"}`}
+    >
+      <Settings size={full ? 16 : 13} />
+    </button>
+  );
+  const onlinePill = (
+    <span className="flex items-center gap-1 text-[10px] font-black text-white/85" title={connected ? `${online} souls in the lobby` : "Connecting to the nightline…"}>
+      <span aria-hidden className={`h-1.5 w-1.5 rounded-full ${connected ? "bg-emerald-300 shadow-[0_0_6px_rgba(52,211,153,0.9)]" : "animate-pulse bg-rose-300"}`} />
+      {connected ? online : "…"}
+    </span>
+  );
+  const switchRow = (icon: React.ReactNode, label: string, on: boolean, onClick: () => void, aria: string) => (
+    <div className="flex items-center justify-between rounded bg-white/5 px-2 py-1.5">
+      <span className="flex items-center gap-1.5 text-[11px] font-black text-white/75">{icon}{label}</span>
+      <button
+        onClick={onClick}
+        role="switch"
+        aria-checked={on}
+        aria-label={aria}
+        className={`rounded-full px-2.5 py-0.5 text-[10px] font-black uppercase transition-colors ${on ? "bg-orange-600 text-white" : "bg-white/10 text-white/50"}`}
+      >
+        {on ? "On" : "Off"}
+      </button>
+    </div>
+  );
+  /** ⚙ settings content — fills the chat body (small panel) or the right sidebar (full page) */
+  const settingsBody = (
+    <div className="lobby-scroll flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto p-2.5">
+      {switchRow(bellOn ? <Bell size={13} className="text-orange-300" /> : <BellOff size={13} className="text-white/40" />, "Message bell", bellOn, toggleBell, "Toggle message bell")}
+      {switchRow(<Clock size={13} className={stamps ? "text-orange-300" : "text-white/40"} />, "Timestamps", stamps, toggleStamps, "Toggle message timestamps")}
+
+      <div className="rounded-md border border-white/10 bg-white/5 p-2">
+        <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-orange-300/90">
+          <UserX size={12} /> Muted players ({blocked.length})
+        </div>
+        <p className="mt-1 text-[10px] font-bold leading-snug text-white/45">
+          Muted players can&apos;t be seen by you. Use ⋯ on any message to mute or report someone who is bullying or being abusive.
+        </p>
+        <form onSubmit={(e) => { e.preventDefault(); muteByName(); }} className="mt-1.5 flex gap-1">
+          <Input
+            value={manualName}
+            onChange={(e) => setManualName(e.target.value.slice(0, 16))}
+            placeholder="Mute by name…"
+            aria-label="Mute a player by name"
+            className="h-7 flex-1 border-white/15 bg-black/30 px-2 text-[11px] text-white placeholder:text-white/30"
+          />
+          <Button type="submit" size="sm" disabled={!manualName.trim()} className="h-7 bg-rose-600 px-2.5 text-[10px] font-black uppercase text-white hover:bg-rose-500">
+            Mute
+          </Button>
+        </form>
+        {blocked.length === 0 ? (
+          <p className="px-0.5 pt-1.5 text-[10px] font-bold text-white/35">Nobody muted.</p>
+        ) : (
+          <div className="lobby-scroll mt-1.5 max-h-40 space-y-1 overflow-y-auto">
+            {blocked.map((b) => (
+              <div key={b} className="flex items-center justify-between gap-1 rounded bg-black/25 px-2 py-1">
+                <span className="truncate text-[11px] font-bold text-white/75">{b}</span>
+                <button
+                  onClick={() => unblockUser(b)}
+                  aria-label={`Unmute ${b}`}
+                  className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-black uppercase text-orange-300 transition-colors hover:bg-white/10 hover:text-orange-200"
+                >
+                  Unmute
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      <div className="rounded-md border border-emerald-400/20 bg-emerald-500/5 p-2">
+        <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-emerald-300/90">
+          <ShieldCheck size={12} /> Chat rules
+        </div>
+        <p className="mt-1 text-[10px] font-bold leading-snug text-white/50">
+          Swearing, slurs, threats and harassment are blocked automatically — even with spaces, symbols or stretched letters. 3 strikes in 10 minutes = 30 minute mute. Reports from several players mute a bully too.
+        </p>
+      </div>
+
+      <button
+        onClick={() => { setChat([]); setSysNotes([]); sfx.click(); }}
+        className="flex w-full items-center justify-center gap-1.5 rounded bg-white/5 py-1.5 text-[10px] font-black uppercase text-white/60 transition-colors hover:bg-white/10 hover:text-white"
+      >
+        <Eraser size={12} /> Clear panel
+      </button>
+    </div>
+  );
+  /** one message line with its ⋯ menu (mute / report) */
+  const renderMsg = (m: ChatMsg, i: number) => {
+    const mine = m.name === me;
+    const newDay = i === 0 || new Date(m.ts).toDateString() !== new Date(chat[i - 1].ts).toDateString();
+    const actionable = !mine && m.name !== "NightLine";
+    const isReported = reported.includes(m.id);
+    return (
+      <div key={m.id}>
+        {newDay && (
+          <div className="my-1 flex items-center gap-1.5" aria-hidden>
+            <span className="h-px flex-1 bg-white/10" />
+            <span className="text-[8px] font-black uppercase tracking-[0.2em] text-white/30">{chatDayLabel(m.ts)}</span>
+            <span className="h-px flex-1 bg-white/10" />
+          </div>
+        )}
+        <div className={`group relative rounded border border-white/10 bg-white/5 px-2.5 py-1.5 font-bold leading-snug text-white/80 ${full ? "text-[13px] pr-8" : "text-[11px] pr-7"}`}>
+          <span className={m.name === "NightLine" ? "text-teal-300/90" : mine ? "text-yellow-300/90" : "text-orange-200/90"}>{m.name}:</span>{" "}
+          {m.msg}
+          {stamps && <span className="ml-1 text-[9px] font-bold text-white/30" aria-hidden>{chatTime(m.ts)}</span>}
+          {actionable && (
+            <button
+              onClick={() => { sfx.click(); setMenuFor((v) => (v === m.id ? null : m.id)); }}
+              title={`Mute or report ${m.name}`}
+              aria-label={`Options for ${m.name}'s message`}
+              aria-expanded={menuFor === m.id}
+              className="absolute right-0.5 top-0.5 rounded p-1 text-white/40 transition-colors hover:bg-white/10 hover:text-white"
+            >
+              <MoreHorizontal size={full ? 15 : 13} />
+            </button>
+          )}
+          {actionable && menuFor === m.id && (
+            <div className="mt-1.5 flex flex-wrap items-center gap-1.5 border-t border-white/10 pt-1.5">
+              <button
+                onClick={() => { sfx.click(); blockUser(m.name); }}
+                className="flex items-center gap-1 rounded bg-rose-600/80 px-2 py-1 text-[10px] font-black uppercase text-white transition-colors hover:bg-rose-500"
+              >
+                <UserX size={11} /> Mute {m.name}
+              </button>
+              <button
+                onClick={() => reportUser(m)}
+                disabled={isReported || !connected}
+                className="flex items-center gap-1 rounded bg-amber-500/80 px-2 py-1 text-[10px] font-black uppercase text-black transition-colors hover:bg-amber-400 disabled:opacity-50"
+              >
+                <Flag size={11} /> {isReported ? "Reported" : "Report"}
+              </button>
+              <button onClick={() => setMenuFor(null)} className="rounded px-2 py-1 text-[10px] font-black uppercase text-white/50 hover:text-white">
+                Cancel
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    );
+  };
+  const messagesBody = (
+    <div
+      ref={scrollRef}
+      aria-live="polite"
+      className={`lobby-scroll space-y-1.5 overflow-y-auto p-2.5 ${full ? "min-h-0 flex-1" : "max-h-56 min-h-[3.5rem] lg:max-h-80"}`}
+    >
+      {!noMoreOlder ? (
+        <div className="pb-1 pt-0.5 text-center">
+          <button
+            onClick={loadOlder}
+            disabled={!connected || loadingOlder || chat.length === 0}
+            className="rounded bg-white/5 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-white/55 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-40"
+          >
+            {loadingOlder ? "Digging through the week…" : "Load earlier messages"}
+          </button>
+        </div>
+      ) : chat.length > 0 ? (
+        <p className="pb-1 pt-0.5 text-center text-[9px] font-black uppercase tracking-[0.25em] text-white/25">— the week starts here —</p>
+      ) : null}
+      {chat.length === 0 && sysNotes.length === 0 ? (
+        <p className="px-1 py-2 text-center text-[11px] font-bold text-white/40">{connected ? "Say hello to the night…" : "Lighting the relay…"}</p>
+      ) : (
+        <>
+          {chat.map(renderMsg)}
+          {sysNotes.map((n) => (
+            <div
+              key={n.id}
+              className={`rounded border px-2.5 py-1.5 text-[10px] font-bold leading-snug ${
+                n.kind === "block"
+                  ? "border-amber-400/40 bg-amber-400/10 text-amber-200"
+                  : n.kind === "mute"
+                    ? "border-orange-400/40 bg-orange-500/10 text-orange-200"
+                    : "border-rose-400/40 bg-rose-500/10 text-rose-200"
+              }`}
+            >
+              {n.text}
+            </div>
+          ))}
+        </>
+      )}
+    </div>
+  );
+  const restrictionBar = (muted || banned) && (
+    <div className="border-t border-white/10 bg-rose-950/40 px-2.5 py-1.5 text-[10px] font-bold text-rose-200">
+      {banned ? banned : `Chat restricted — ${muteLeft} left. ${muted?.reason ?? ""}`}
+    </div>
+  );
+  const composer = (
+    <form onSubmit={(e) => { e.preventDefault(); send(); }} className="flex items-center gap-2 border-t border-white/10 bg-black/30 px-2.5 py-2">
+      <Input
+        value={draft}
+        disabled={!connected || !!muted || !!banned}
+        onChange={(e) => setDraft(e.target.value.slice(0, 120))}
+        placeholder={banned ? "Chat banned" : muted ? "Restricted — wait it out" : connected ? "Press Enter to chat…" : "Lighting the relay…"}
+        aria-label="Global chat message"
+        aria-disabled={!!muted || !!banned}
+        maxLength={120}
+        className={`flex-1 border-0 bg-transparent px-1 text-white shadow-none placeholder:text-white/35 focus-visible:ring-0 ${full ? "h-9 text-sm" : "h-7 text-xs"}`}
+      />
+      <span className="text-[9px] font-bold tabular-nums text-white/30" aria-hidden>{draft.length}/120</span>
+      <Button
+        type="submit"
+        size="icon"
+        variant="ghost"
+        disabled={!connected || !draft.trim()}
+        aria-label="Send chat"
+        className="h-7 w-7 shrink-0 text-white/60 hover:bg-white/10 hover:text-white"
+      >
+        <Send size={14} />
+      </Button>
+    </form>
+  );
+  const closeFull = () => { setFull(false); setMenuFor(null); };
+
   return (
     <div className="relative">
       {/* dock icon — the SAME rail-icon style as Season/Suggested/Daily (right side):
@@ -403,273 +666,93 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
             {unread > 99 ? "99+" : unread}
           </span>
         )}
-        <span
-          aria-hidden
-          className={`absolute -bottom-0.5 -left-0.5 h-2 w-2 rounded-full ring-2 ring-slate-950 ${
-            connected ? "bg-emerald-400" : "animate-pulse bg-rose-500"
-          }`}
-        />
+        <span aria-hidden className={`absolute -bottom-0.5 -left-0.5 h-2 w-2 rounded-full ring-2 ring-slate-950 ${connected ? "bg-emerald-400" : "animate-pulse bg-rose-500"}`} />
       </button>
 
-      {/* the chat panel — same card style as the challenges board; rail opens
-          DOWNWARD-LEFT of its icon (icon stays visible), dock opens UPWARD */}
-      {open && (
-        <motion.div
-          initial={{ opacity: 0, y: 8 }}
-          animate={{ opacity: 1, y: 0 }}
-          transition={{ duration: 0.15 }}
-          className={panelPos}
-        >
+      {/* the small chat panel — rail opens DOWNWARD-LEFT of its icon, dock opens UPWARD.
+          ⚙ now swaps the message list for the settings page INSIDE the panel (it no
+          longer floats over / under the list), and ⛶ opens the full-page chat. */}
+      {open && !full && (
+        <motion.div initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ duration: 0.15 }} className={panelPos}>
           <Panel className="relative">
             <Strip
               right={
                 <span className="flex items-center gap-2">
-                  <span
-                    className="flex items-center gap-1 text-[10px] font-black text-white/85"
-                    title={connected ? `${online} souls in the lobby` : "Connecting to the nightline…"}
-                  >
-                    <span
-                      aria-hidden
-                      className={`h-1.5 w-1.5 rounded-full ${
-                        connected ? "bg-emerald-300 shadow-[0_0_6px_rgba(52,211,153,0.9)]" : "animate-pulse bg-rose-300"
-                      }`}
-                    />
-                    {connected ? online : "…"}
-                  </span>
-                  {/* ⚙️ chat settings — bell / timestamps / blocked souls / clear */}
+                  {onlinePill}
+                  {settingsToggle}
                   <button
-                    onClick={() => { sfx.click(); setShowSettings((v) => !v); }}
-                    aria-label="Chat settings"
-                    aria-expanded={showSettings}
-                    title="Chat settings"
-                    className={`rounded p-0.5 transition-colors hover:bg-black/25 ${
-                      showSettings ? "bg-black/35 text-white" : "text-white/85 hover:text-white"
-                    }`}
-                  >
-                    <Settings size={13} />
-                  </button>
-                  <button
-                    onClick={toggle}
-                    aria-label="Close global chat"
+                    onClick={() => { sfx.click(); setFull(true); setShowSettings(false); }}
+                    aria-label="Open full-page chat"
+                    title="Full-page chat"
                     className="rounded p-0.5 text-white/85 transition-colors hover:bg-black/25 hover:text-white"
                   >
+                    <Maximize2 size={13} />
+                  </button>
+                  <button onClick={toggle} aria-label="Close global chat" className="rounded p-0.5 text-white/85 transition-colors hover:bg-black/25 hover:text-white">
                     <X size={13} />
                   </button>
                 </span>
               }
             >
-              Global chat
+              {showSettings ? "Chat settings" : "Global chat"}
             </Strip>
-
-            {/* ⚙️ settings popover — floats over the message list */}
-            {showSettings && (
-              <div
-                role="dialog"
-                aria-label="Chat settings"
-                className="absolute right-2 top-9 z-50 w-[13.5rem] rounded-md border border-white/15 bg-slate-950/95 p-2 shadow-2xl backdrop-blur"
-              >
-                <div className="mb-1 flex items-center justify-between">
-                  <span className="text-[9px] font-black uppercase tracking-[0.2em] text-orange-300/90">Chat settings</span>
-                  <button
-                    onClick={() => { sfx.click(); setShowSettings(false); }}
-                    aria-label="Close chat settings"
-                    className="rounded p-0.5 text-white/60 hover:bg-white/10 hover:text-white"
-                  >
-                    <X size={11} />
-                  </button>
-                </div>
-
-                {/* bell toggle */}
-                <div className="flex items-center justify-between rounded bg-white/5 px-1.5 py-1">
-                  <span className="flex items-center gap-1.5 text-[10px] font-black text-white/75">
-                    {bellOn ? <Bell size={12} className="text-orange-300" /> : <BellOff size={12} className="text-white/40" />}
-                    Message bell
-                  </span>
-                  <button
-                    onClick={toggleBell}
-                    role="switch"
-                    aria-checked={bellOn}
-                    aria-label="Toggle message bell"
-                    className={`rounded-full px-2 py-0.5 text-[9px] font-black uppercase transition-colors ${
-                      bellOn ? "bg-orange-600 text-white" : "bg-white/10 text-white/50"
-                    }`}
-                  >
-                    {bellOn ? "On" : "Off"}
-                  </button>
-                </div>
-
-                {/* timestamps toggle */}
-                <div className="mt-1 flex items-center justify-between rounded bg-white/5 px-1.5 py-1">
-                  <span className="flex items-center gap-1.5 text-[10px] font-black text-white/75">
-                    <Clock size={12} className={stamps ? "text-orange-300" : "text-white/40"} />
-                    Timestamps
-                  </span>
-                  <button
-                    onClick={toggleStamps}
-                    role="switch"
-                    aria-checked={stamps}
-                    aria-label="Toggle message timestamps"
-                    className={`rounded-full px-2 py-0.5 text-[9px] font-black uppercase transition-colors ${
-                      stamps ? "bg-orange-600 text-white" : "bg-white/10 text-white/50"
-                    }`}
-                  >
-                    {stamps ? "On" : "Off"}
-                  </button>
-                </div>
-
-                {/* blocked souls — unblock one-tap */}
-                <div className="mt-1.5 border-t border-white/10 pt-1.5">
-                  <div className="px-0.5 text-[9px] font-black uppercase tracking-wider text-white/45">
-                    Blocked souls ({blocked.length})
-                  </div>
-                  {blocked.length === 0 ? (
-                    <p className="px-0.5 py-1 text-[10px] font-bold leading-snug text-white/35">
-                      Nobody blocked — tap the user-x on a message to silence a soul.
-                    </p>
-                  ) : (
-                    <div className="lobby-scroll mt-1 max-h-20 space-y-1 overflow-y-auto">
-                      {blocked.map((b) => (
-                        <div key={b} className="flex items-center justify-between gap-1 rounded bg-white/5 px-1.5 py-1">
-                          <span className="truncate text-[10px] font-bold text-white/70">{b}</span>
-                          <button
-                            onClick={() => unblockUser(b)}
-                            aria-label={`Unblock ${b}`}
-                            className="shrink-0 rounded px-1 py-0.5 text-[9px] font-black uppercase text-orange-300 transition-colors hover:bg-white/10 hover:text-orange-200"
-                          >
-                            Unblock
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                </div>
-
-                {/* clear the local panel view */}
+            {showSettings ? (
+              <div className="flex max-h-[26rem] flex-col">
                 <button
-                  onClick={() => { setChat([]); setSysNotes([]); setShowSettings(false); sfx.click(); }}
-                  className="mt-1.5 flex w-full items-center justify-center gap-1.5 rounded bg-white/5 py-1.5 text-[10px] font-black uppercase text-white/60 transition-colors hover:bg-white/10 hover:text-white"
+                  onClick={() => { sfx.click(); setShowSettings(false); }}
+                  className="flex items-center gap-1.5 border-b border-white/10 px-2.5 py-1.5 text-[10px] font-black uppercase tracking-wider text-orange-300 hover:bg-white/5"
                 >
-                  <Eraser size={12} /> Clear panel
+                  <ArrowLeft size={12} /> Back to chat
                 </button>
+                {settingsBody}
               </div>
+            ) : (
+              <>
+                {messagesBody}
+                {restrictionBar}
+                {composer}
+              </>
             )}
-
-            <div ref={scrollRef} aria-live="polite" className="lobby-scroll max-h-56 min-h-[3.5rem] space-y-1.5 overflow-y-auto p-2.5 lg:max-h-80">
-              {/* 📜 page back through the 7-day archive */}
-              {!noMoreOlder ? (
-                <div className="pb-1 pt-0.5 text-center">
-                  <button
-                    onClick={loadOlder}
-                    disabled={!connected || loadingOlder || chat.length === 0}
-                    className="rounded bg-white/5 px-2.5 py-1 text-[10px] font-black uppercase tracking-wider text-white/55 transition-colors hover:bg-white/10 hover:text-white disabled:opacity-40"
-                  >
-                    {loadingOlder ? "Digging through the week…" : "Load earlier messages"}
-                  </button>
-                </div>
-              ) : chat.length > 0 ? (
-                <p className="pb-1 pt-0.5 text-center text-[9px] font-black uppercase tracking-[0.25em] text-white/25">
-                  — the week starts here —
-                </p>
-              ) : null}
-              {chat.length === 0 && sysNotes.length === 0 ? (
-                <p className="px-1 py-2 text-center text-[11px] font-bold text-white/40">
-                  {connected ? "Say hello to the night…" : "Lighting the relay…"}
-                </p>
-              ) : (
-                <>
-                  {chat.map((m, i) => {
-                    const mine = m.name === me;
-                    const newDay = i === 0 || new Date(m.ts).toDateString() !== new Date(chat[i - 1].ts).toDateString();
-                    const blockable = !mine && m.name !== "NightLine";
-                    return (
-                      <div key={m.id}>
-                        {/* 📜 day divider — makes previous days readable at a glance */}
-                        {newDay && (
-                          <div className="my-1 flex items-center gap-1.5" aria-hidden>
-                            <span className="h-px flex-1 bg-white/10" />
-                            <span className="text-[8px] font-black uppercase tracking-[0.2em] text-white/30">
-                              {chatDayLabel(m.ts)}
-                            </span>
-                            <span className="h-px flex-1 bg-white/10" />
-                          </div>
-                        )}
-                        <div className="group relative rounded border border-white/10 bg-white/5 px-2.5 py-1.5 text-[11px] font-bold leading-snug text-white/80">
-                          <span className={m.name === "NightLine" ? "text-teal-300/90" : mine ? "text-yellow-300/90" : "text-orange-200/90"}>
-                            {m.name}:
-                          </span>{" "}
-                          {m.msg}
-                          {stamps && (
-                            <span className="ml-1 text-[9px] font-bold text-white/30" aria-hidden>
-                              {chatTime(m.ts)}
-                            </span>
-                          )}
-                          {/* ⛔ quick-block — subtle user-x on every foreign message
-                              (always visible so touch screens can reach it too) */}
-                          {blockable && (
-                            <button
-                              onClick={() => { sfx.click(); blockUser(m.name); }}
-                              title={`Block ${m.name} — hide their messages`}
-                              aria-label={`Block ${m.name}`}
-                              className="absolute right-0.5 top-0.5 rounded p-0.5 text-white/30 transition-colors hover:bg-rose-500/20 hover:text-rose-300 hover:opacity-100"
-                            >
-                              <UserX size={11} />
-                            </button>
-                          )}
-                        </div>
-                      </div>
-                    );
-                  })}
-                  {sysNotes.map((n) => (
-                    <div
-                      key={n.id}
-                      className={`rounded border px-2.5 py-1.5 text-[10px] font-bold leading-snug ${
-                        n.kind === "block"
-                          ? "border-amber-400/40 bg-amber-400/10 text-amber-200"
-                          : n.kind === "mute"
-                            ? "border-orange-400/40 bg-orange-500/10 text-orange-200"
-                            : "border-rose-400/40 bg-rose-500/10 text-rose-200"
-                      }`}
-                    >
-                      {n.text}
-                    </div>
-                  ))}
-                </>
-              )}
-            </div>
-            {(muted || banned) && (
-              <div className="border-t border-white/10 bg-rose-950/40 px-2.5 py-1.5 text-[10px] font-bold text-rose-200">
-                {banned
-                  ? banned
-                  : `Chat restricted — ${muteLeft} left. ${muted?.reason ?? ""}`}
-              </div>
-            )}
-            <form
-              onSubmit={(e) => { e.preventDefault(); send(); }}
-              className="flex items-center gap-2 border-t border-white/10 bg-black/30 px-2.5 py-2"
-            >
-              <Input
-                value={draft}
-                disabled={!connected || !!muted || !!banned}
-                onChange={(e) => setDraft(e.target.value.slice(0, 120))}
-                placeholder={banned ? "Chat banned" : muted ? "Restricted — wait it out" : connected ? "Press Enter to chat…" : "Lighting the relay…"}
-                aria-label="Global chat message"
-                aria-disabled={!!muted || !!banned}
-                maxLength={120}
-                className="h-7 flex-1 border-0 bg-transparent px-1 text-xs text-white shadow-none placeholder:text-white/35 focus-visible:ring-0"
-              />
-              <Button
-                type="submit"
-                size="icon"
-                variant="ghost"
-                disabled={!connected || !draft.trim()}
-                aria-label="Send chat"
-                className="h-7 w-7 shrink-0 text-white/60 hover:bg-white/10 hover:text-white"
-              >
-                <Send size={14} />
-              </Button>
-            </form>
           </Panel>
         </motion.div>
+      )}
+
+      {/* 🖥 full-page chat — portaled to <body> so no transformed ancestor can clip it */}
+      {open && full && typeof document !== "undefined" && createPortal(
+        <div role="dialog" aria-modal="true" aria-label="Global chat — full page" className="fixed inset-0 z-[90] flex flex-col bg-slate-950/95 backdrop-blur-md">
+          <div className="flex items-center justify-between gap-3 bg-gradient-to-r from-orange-800 via-orange-600 to-orange-800 px-4 py-2 ring-1 ring-inset ring-white/25">
+            <span className="flex items-center gap-2 text-xs font-black uppercase tracking-[0.2em] text-white">
+              <MessageSquare size={16} /> Global chat
+              {onlinePill}
+            </span>
+            <span className="flex items-center gap-3">
+              {settingsToggle}
+              <button onClick={() => { sfx.click(); closeFull(); }} aria-label="Back to the small chat" title="Minimize (Esc)" className="rounded p-1 text-white/85 transition-colors hover:bg-black/25 hover:text-white">
+                <Minimize2 size={16} />
+              </button>
+              <button onClick={() => { closeFull(); toggle(); }} aria-label="Close global chat" className="rounded p-1 text-white/85 transition-colors hover:bg-black/25 hover:text-white">
+                <X size={16} />
+              </button>
+            </span>
+          </div>
+          <div className="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col md:flex-row">
+            <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              {messagesBody}
+              {restrictionBar}
+              {composer}
+            </div>
+            {showSettings && (
+              <aside className="flex max-h-[45vh] min-h-0 w-full shrink-0 flex-col border-t border-white/10 md:max-h-none md:w-80 md:border-l md:border-t-0">
+                <div className="flex items-center justify-between border-b border-white/10 px-2.5 py-1.5">
+                  <span className="text-[10px] font-black uppercase tracking-[0.2em] text-orange-300/90">Chat settings</span>
+                  <button onClick={() => setShowSettings(false)} aria-label="Close chat settings" className="rounded p-0.5 text-white/60 hover:bg-white/10 hover:text-white"><X size={13} /></button>
+                </div>
+                {settingsBody}
+              </aside>
+            )}
+          </div>
+        </div>,
+        document.body,
       )}
     </div>
   );
