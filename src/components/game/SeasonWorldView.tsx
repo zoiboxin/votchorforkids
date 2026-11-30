@@ -12,6 +12,7 @@ import * as THREE from "three";
 import { useFrame, useThree } from "@react-three/fiber";
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
+import * as BufferGeometryUtils from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import type { GameEngine } from "@/lib/game/engine";
 import { nightFactor } from "@/lib/game/sim";
 import { registerCullRoot, resetCullRoots, tickStaticCull } from "@/lib/game/staticCull";
@@ -21,7 +22,7 @@ import { SEASON_ASSETS, type SeasonAssetDef } from "@/lib/game/seasonAssets";
 import { isKitType, kitWheelR, makeKitCar } from "@/lib/game/cars/kit";
 import { buildMountainGeometry, clearPeaks, HILL_COLS, ROCK_COLS, type Peak } from "@/lib/game/mountainShapes";
 import { mulberry32, range } from "@/lib/game/rng";
-import type { SeasonWorld } from "@/lib/game/seasonWorld";
+import { snowIceMask, type SeasonWorld } from "@/lib/game/seasonWorld";
 import type { SeasonDef, SeasonPalette, FoliageKind } from "@/lib/game/seasons";
 
 /* ------------------------- environment ------------------------- */
@@ -49,6 +50,7 @@ function SeasonEnv({ clockRef, pal }: { clockRef: React.MutableRefObject<number>
   const SUN_DUSK = useMemo(() => new THREE.Color(pal.sunDusk ?? pal.sunDay), [pal]);
   const SUN_NIGHT = useMemo(() => new THREE.Color(pal.sunNight ?? pal.sunDay), [pal]);
   const PI2 = Math.PI * 2;
+  const SNOW_SKY = useMemo(() => new THREE.Color(0xf2f7ff), []);
   useFrame(() => {
     const clock = clockRef.current;
     const n = nightFactor(clock);
@@ -56,6 +58,10 @@ function SeasonEnv({ clockRef, pal }: { clockRef: React.MutableRefObject<number>
     // wide dusk band (polyfork's relight holds a real sunset phase, not a snap):
     // |h| < 0.3125 ≈ 10% of the rotation each for dawn & dusk glow
     const dk = Math.max(0, 1 - Math.abs(h) * 3.2);
+    // 🌇 golden hour: the light warms well BEFORE the sun touches the horizon
+    // (|h| < 0.45, not just the last sliver) so the snow blushes amber/pink
+    // through the whole sunset & sunrise instead of flipping straight to blue
+    const gold = Math.max(0, 1 - Math.abs(h) * 2.2);
     sky.copy(DAY).lerp(NIGHT, n);
     if (dk > 0) sky.lerp(DUSK, dk * 0.6);
     scene.background = sky;
@@ -70,11 +76,20 @@ function SeasonEnv({ clockRef, pal }: { clockRef: React.MutableRefObject<number>
     fog.far = n > 0.5 ? 300 : 1500;
     scene.fog = fog;
     hemi.current.intensity = 0.34 + 0.5 * (1 - n);
+    if (pal.snow) {
+      // ❄ snow is a MIRROR for skylight: a fresh snowfield bounces most of the
+      // light it gets, so winter days read bright and near-white — the saturated
+      // sky-blue hemi tinted the whole field navy. Whiten the sky fill and lift
+      // the day intensities (night stays moonlit and cold).
+      hemi.current.color.copy(DAY).lerp(SNOW_SKY, 0.65 * (1 - n)).lerp(DUSK_HOR, gold * 0.35 * (1 - n));
+      hemi.current.groundColor.set(pal.ground);
+      hemi.current.intensity = 0.42 + 1.05 * (1 - n);
+    }
     // ☀️→🌙 the sun warms to amber as it sets, then the MOON takes the shift:
     // cold blue light at night (the kit editor's night preset), brighter than
     // the old flat 0.2 so the snowfield reads under starlight
-    sun.current.color.copy(SUN_DAY).lerp(SUN_DUSK, dk).lerp(SUN_NIGHT, n);
-    sun.current.intensity = 0.2 + 0.95 * (1 - n) + n * 0.35;
+    sun.current.color.copy(SUN_DAY).lerp(SUN_DUSK, Math.min(1, gold * 1.15)).lerp(SUN_NIGHT, n);
+    sun.current.intensity = (0.2 + 0.95 * (1 - n) + n * 0.35) * (pal.snow ? 1 + 0.45 * (1 - n) : 1);
     sun.current.position.set(Math.cos(PI2 * (clock - 0.25)) * 400, Math.max(30, h * 300), 120);
   });
   return (
@@ -314,9 +329,68 @@ function SeasonSnow({ clockRef }: { clockRef: React.MutableRefObject<number> }) 
 
 /* ---------------- heightfield ground ---------------- */
 
+/** ❄ tileable procedural textures for snow & ice — canvas-generated (no assets),
+ *  seeded so every client sees the same ground. grain = snow crystals, bump =
+ *  micro relief, crack = hairline fractures in the frozen glaze. */
+function makeSnowTextures() {
+  if (typeof document === "undefined") return null;
+  const rnd = mulberry32(0x5170);
+  const mk = (draw: (g: CanvasRenderingContext2D, n: number) => void, srgb: boolean) => {
+    const n = 256, cv = document.createElement("canvas");
+    cv.width = cv.height = n;
+    const g = cv.getContext("2d")!;
+    draw(g, n);
+    const t = new THREE.CanvasTexture(cv);
+    t.wrapS = t.wrapT = THREE.RepeatWrapping;
+    t.anisotropy = 8;
+    if (srgb) t.colorSpace = THREE.SRGBColorSpace;
+    return t;
+  };
+  // wrap-safe blob: drawn at the 9 tile offsets so edges tile seamlessly
+  const blob = (g: CanvasRenderingContext2D, n: number, x: number, y: number, r: number, col: string) => {
+    for (const ox of [-n, 0, n]) for (const oy of [-n, 0, n]) {
+      const gr = g.createRadialGradient(x + ox, y + oy, 0, x + ox, y + oy, r);
+      gr.addColorStop(0, col); gr.addColorStop(1, "rgba(0,0,0,0)");
+      g.fillStyle = gr; g.fillRect(x + ox - r, y + oy - r, r * 2, r * 2);
+    }
+  };
+  const grain = mk((g, n) => {
+    g.fillStyle = "#f3f7fb"; g.fillRect(0, 0, n, n);
+    for (let i = 0; i < 70; i++) blob(g, n, rnd() * n, rnd() * n, 14 + rnd() * 34, rnd() < 0.5 ? "rgba(196,214,234,0.12)" : "rgba(255,255,255,0.30)");
+    for (let i = 0; i < 2600; i++) {
+      g.fillStyle = rnd() < 0.55 ? "rgba(255,255,255,0.55)" : "rgba(150,178,208,0.28)";
+      g.fillRect(rnd() * n, rnd() * n, 1 + rnd() * 1.2, 1 + rnd() * 1.2);
+    }
+  }, true);
+  const bump = mk((g, n) => {
+    g.fillStyle = "#808080"; g.fillRect(0, 0, n, n);
+    for (let i = 0; i < 160; i++) blob(g, n, rnd() * n, rnd() * n, 6 + rnd() * 22, rnd() < 0.5 ? "rgba(255,255,255,0.35)" : "rgba(0,0,0,0.35)");
+    for (let i = 0; i < 1800; i++) { g.fillStyle = rnd() < 0.5 ? "rgba(255,255,255,0.35)" : "rgba(0,0,0,0.3)"; g.fillRect(rnd() * n, rnd() * n, 1.4, 1.4); }
+  }, false);
+  const crack = mk((g, n) => {
+    g.fillStyle = "#000"; g.fillRect(0, 0, n, n);
+    g.lineCap = "round";
+    for (let i = 0; i < 9; i++) { // a fracture + its branches, wrapped through the tile edges
+      let x = rnd() * n, y = rnd() * n, a = rnd() * Math.PI * 2;
+      const walk = (len: number, w: number, depth: number) => {
+        for (let k = 0; k < len; k++) {
+          const nx = x + Math.cos(a) * 7, ny = y + Math.sin(a) * 7;
+          g.strokeStyle = `rgba(255,255,255,${0.35 + 0.4 * w})`; g.lineWidth = 0.6 + w * 1.2;
+          for (const ox of [-n, 0, n]) for (const oy of [-n, 0, n]) { g.beginPath(); g.moveTo(x + ox, y + oy); g.lineTo(nx + ox, ny + oy); g.stroke(); }
+          x = nx; y = ny; a += (rnd() - 0.5) * 0.7;
+          if (depth < 2 && rnd() < 0.12) { const sx = x, sy = y, sa = a; a += (rnd() < 0.5 ? 1 : -1) * (0.6 + rnd() * 0.7); walk(5 + Math.floor(rnd() * 7), w * 0.6, depth + 1); x = sx; y = sy; a = sa; }
+        }
+      };
+      walk(18 + Math.floor(rnd() * 12), 1, 0);
+    }
+  }, false);
+  return { grain, bump, crack };
+}
+
 function SeasonGround({ world }: { world: SeasonWorld }) {
   const pal = world.def.pal;
-  const geo = useMemo(() => {
+  const snow = !!pal.snow;
+  const { geo, size } = useMemo(() => {
     // the mesh hugs the arena: a 2×2 km village grounds on a ~2.7 km plate,
     // the 4×4 maps keep the old ~4.7 km one. Grid pitch tracks ~11 u so the
     // fine terrain octaves AND the 7 u road shoulders stay visible (what you
@@ -329,10 +403,16 @@ function SeasonGround({ world }: { world: SeasonWorld }) {
     g.rotateX(-Math.PI / 2);
     const pos = g.attributes.position as THREE.BufferAttribute;
     const colors = new Float32Array(pos.count * 3);
+    const ice = new Float32Array(pos.count); // 0 = powder snow … 1 = bare glazed ice
     const c1 = new THREE.Color(pal.ground);
     const c2 = new THREE.Color(pal.ground2);
     const dirt = new THREE.Color(pal.dirt);
+    const iceCol = new THREE.Color(0xa9cde4);   // clear glaze (sky-tinted, not navy)
+    const iceLite = new THREE.Color(0xdcecf6);  // frosted rim
+    const hollowCol = new THREE.Color(0xd6e2ee); // faint cool shadow in drift troughs
+    const white = new THREE.Color(0xffffff);
     const tmp = new THREE.Color();
+    const sm = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
     for (let i = 0; i < pos.count; i++) {
       const x = pos.getX(i), z = pos.getZ(i);
       const h = world.map.terrain(x, z);
@@ -342,24 +422,121 @@ function SeasonGround({ world }: { world: SeasonWorld }) {
       const n1 = Math.sin(x * 0.013 + z * 0.017) + Math.sin(x * 0.005 - z * 0.008);
       const n2 = Math.sin(x * 0.041 + z * 0.037) * 0.5;
       tmp.copy(c1).lerp(c2, Math.min(1, Math.max(0, n1 * 0.5 + 0.5)));
-      if (n2 > 0.42) tmp.lerp(dirt, 0.35);
+      if (snow) {
+        // ❄ frozen ponds & glazed flats — blobs of bare ice where a low-frequency
+        // field peaks, biased to hollows (meltwater pools, refreezes). Field =
+        // two warped sine products (≈ 60–160 u blobs), thresholded to a soft edge.
+        const m = snowIceMask(x, z, h); // shared with the footstep surface lookup
+        ice[i] = m;
+        if (m > 0) { tmp.lerp(iceLite, Math.min(1, m * 1.6)); tmp.lerp(iceCol, Math.max(0, m - 0.35) * 1.45); }
+        if (n2 > 0.42) tmp.lerp(dirt, 0.16 * (1 - m)); // windblown crust, subtler than the old mud tint
+      } else if (n2 > 0.42) tmp.lerp(dirt, 0.35);
       if (h > 4) tmp.lerp(c2, Math.min(0.4, (h - 4) * 0.06));
       colors[i * 3] = tmp.r; colors[i * 3 + 1] = tmp.g; colors[i * 3 + 2] = tmp.b;
     }
+    if (snow) {
+      // 🌬 second pass — LOCAL relief (height vs the average of the ring 3 cells
+      // away) so drift troughs fill with cold blue shadow and crests stay crisp
+      // white, whatever the broad hill under them does
+      const W = SEG + 1, K = 3;
+      for (let r = K; r < SEG + 1 - K; r++) for (let c = K; c < SEG + 1 - K; c++) {
+        const i = r * W + c;
+        const avg = (pos.getY(i - K) + pos.getY(i + K) + pos.getY(i - K * W) + pos.getY(i + K * W)) * 0.25;
+        const rel = pos.getY(i) - avg;                 // + crest, − hollow
+        const hol = sm(0.05, 0.5, -rel) * (1 - ice[i]);
+        const cr = sm(0.05, 0.35, rel) * (1 - ice[i]);
+        tmp.setRGB(colors[i * 3], colors[i * 3 + 1], colors[i * 3 + 2]);
+        tmp.lerp(hollowCol, 0.45 * hol).lerp(white, 0.4 * cr);
+        colors[i * 3] = tmp.r; colors[i * 3 + 1] = tmp.g; colors[i * 3 + 2] = tmp.b;
+      }
+    }
     g.setAttribute("color", new THREE.BufferAttribute(colors, 3));
+    if (snow) g.setAttribute("aIce", new THREE.BufferAttribute(ice, 1));
     g.computeVertexNormals();
-    return g;
-  }, [world, pal]);
+    return { geo: g, size: SIZE };
+  }, [world, pal, snow]);
+  const mat = useMemo(() => {
+    if (!snow) return null;
+    const tex = makeSnowTextures();
+    if (!tex) return null;
+    const rep = (t: THREE.Texture, tile: number) => { t.repeat.set(size / tile, size / tile); };
+    rep(tex.grain, 9); rep(tex.bump, 5);
+    // Phong keeps the same diffuse brightness as the other seasons' Lambert
+    // ground (Standard read as dark navy without an env map) and still gives
+    // the ice a real specular glint from the sun / moon
+    const m = new THREE.MeshPhongMaterial({
+      vertexColors: true, map: tex.grain, bumpMap: tex.bump, bumpScale: 0.9,
+      specular: new THREE.Color(0xeaf4ff), shininess: 70,
+    });
+    // glazed ice: low roughness (sun/moon glints), hairline cracks and a sparse
+    // crystal glitter, all driven by the per-vertex ice mask
+    m.onBeforeCompile = (sh) => {
+      sh.uniforms.uCrack = { value: tex.crack };
+      sh.vertexShader = sh.vertexShader
+        .replace("#include <common>", "#include <common>\nattribute float aIce;\nvarying float vIce;\nvarying vec2 vXZ;")
+        .replace("#include <begin_vertex>", "#include <begin_vertex>\nvIce = aIce; vXZ = position.xz;");
+      sh.fragmentShader = sh.fragmentShader
+        .replace("#include <common>", "#include <common>\nuniform sampler2D uCrack;\nvarying float vIce;\nvarying vec2 vXZ;\nfloat h21(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }")
+        .replace("#include <color_fragment>", "#include <color_fragment>\nfloat crk = texture2D(uCrack, vXZ / 52.0).r * smoothstep(0.35, 0.8, vIce);\ndiffuseColor.rgb *= 1.0 - crk * 0.32;")
+        .replace("#include <specularmap_fragment>", "float specularStrength = mix(0.04, 0.9, smoothstep(0.3, 0.8, vIce));")
+        .replace("#include <emissivemap_fragment>", "#include <emissivemap_fragment>\nfloat gl = step(0.9972, h21(floor(vXZ * 5.0)));\ntotalEmissiveRadiance += vec3(0.55, 0.62, 0.7) * gl * (0.25 + 0.75 * vIce);");
+    };
+    return m;
+  }, [snow, size]);
   return (
     // sits EXACTLY on the physics ground (y=0 = terrain(x,z)) — the old -0.08
     // offset left every soul hovering a hair above the snow
     <mesh geometry={geo} receiveShadow frustumCulled={false}>
-      <meshLambertMaterial vertexColors />
+      {mat ? <primitive object={mat} attach="material" /> : <meshLambertMaterial vertexColors />}
     </mesh>
   );
 }
 
 /* ---------------- roads + plazas ---------------- */
+
+/** 🛣❄ a winter road: dark wet asphalt showing through in the tyre ruts, packed
+ *  grey slush between them, patchy snow cover, ploughed banks along both edges
+ *  and glossy wet ruts that catch the light. Procedural (uv: u across, v metres). */
+function makeWinterRoadMaterial() {
+  const m = new THREE.MeshPhongMaterial({ color: 0xffffff, specular: new THREE.Color(0xdde8f4), shininess: 80 });
+  m.onBeforeCompile = (sh) => {
+    sh.vertexShader = sh.vertexShader
+      .replace("#include <common>", "#include <common>\nvarying vec2 vRoad;")
+      .replace("#include <begin_vertex>", "#include <begin_vertex>\nvRoad = uv;");
+    sh.fragmentShader = sh.fragmentShader
+      .replace("#include <common>", `#include <common>
+varying vec2 vRoad;
+float rh(vec2 p){ return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+float rn(vec2 p){ vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
+  return mix(mix(rh(i), rh(i + vec2(1, 0)), f.x), mix(rh(i + vec2(0, 1)), rh(i + vec2(1, 1)), f.x), f.y); }
+float wetK;`)
+      .replace("#include <color_fragment>", `#include <color_fragment>
+{
+  float u = vRoad.x, v = vRoad.y;
+  float big = rn(vec2(u * 3.0, v * 0.08));                       // long patches of cover
+  float mid = rn(vec2(u * 14.0, v * 0.6));
+  float fine = rh(floor(vec2(u * 90.0, v * 9.0)));
+  float wob = (mid - 0.5) * 0.035 + (rn(vec2(v * 0.15, 3.0)) - 0.5) * 0.03; // ruts wander
+  float rut = 0.0;
+  for (int k = 0; k < 4; k++) {
+    float c = k == 0 ? 0.2 : k == 1 ? 0.36 : k == 2 ? 0.64 : 0.8;
+    rut = max(rut, 1.0 - smoothstep(0.022, 0.05, abs(u - c + wob)));
+  }
+  float edge = 1.0 - smoothstep(0.05, 0.13 + 0.06 * mid, min(u, 1.0 - u));
+  vec3 asphalt = vec3(0.20, 0.22, 0.25) * (0.85 + 0.3 * fine);
+  vec3 slush = vec3(0.62, 0.66, 0.71) * (0.92 + 0.12 * fine);
+  vec3 snow = vec3(0.92, 0.94, 0.97);
+  float cover = smoothstep(0.42, 0.72, big + (mid - 0.5) * 0.3);  // 0 = scraped bare · 1 = packed snow
+  vec3 col = mix(mix(asphalt * 1.25, slush, 0.55), mix(slush, snow, 0.6), cover);
+  col = mix(col, asphalt, rut * (1.0 - cover * 0.55));            // tyres scrape the ruts dark
+  col = mix(col, snow, edge);
+  diffuseColor.rgb = col;
+  wetK = rut * (1.0 - edge) * (1.0 - cover * 0.6);
+}`)
+      .replace("#include <specularmap_fragment>", "float specularStrength = 0.06 + wetK * 0.85;");
+  };
+  return m;
+}
 
 function SeasonRoads({ world }: { world: SeasonWorld }) {
   const pal = world.def.pal;
@@ -367,6 +544,12 @@ function SeasonRoads({ world }: { world: SeasonWorld }) {
     const strips: THREE.BufferGeometry[] = [];
     const lines: THREE.BufferGeometry[] = [];
     const shoulders: THREE.BufferGeometry[] = [];
+    const snowy = !!pal.snow;
+    const field = new THREE.Color(pal.ground);
+    const dirtC = new THREE.Color(pal.dirt);
+    const bankDirty = snowy ? new THREE.Color(0xc6ced8) : dirtC;
+    const bank = snowy ? new THREE.Color(0xe4eaf1) : dirtC;
+    if (!snowy) field.copy(dirtC);
     const terrain = world.map.terrain;
     for (const seg of world.roads) {
       const vx = seg.x2 - seg.x1, vz = seg.z2 - seg.z1;
@@ -390,6 +573,8 @@ function SeasonRoads({ world }: { world: SeasonWorld }) {
         seg.x1 - nx * hw, y2, seg.z1 - nz * hw,
       ]), 3));
       quad.setIndex([0, 1, 2, 0, 2, 3]);
+      // u = across (0 → 1, +normal side first) · v = metres along the run
+      quad.setAttribute("uv", new THREE.BufferAttribute(new Float32Array([0, 0, 0, L, 1, L, 1, 0]), 2));
       quad.computeVertexNormals();
       strips.push(quad);
       // 🛣️ graded dirt shoulders — ribbons of quads hugging the same curve the
@@ -403,7 +588,12 @@ function SeasonRoads({ world }: { world: SeasonWorld }) {
           for (let q = 0; q < SUBS; q++) {
             const ta = q / SUBS, tb = (q + 1) / SUBS;
             const pts: number[] = [];
+            const cols: number[] = [];
             for (const [t, d] of [[ta, d0], [tb, d0], [tb, d1], [ta, d1]] as const) {
+              // ❄ shoulders fade from a grey ploughed snowbank at the tarmac
+              // edge to the open snowfield, so they never read as slabs
+              const c = d <= hw + 0.01 ? bankDirty : d <= hw + 4.01 ? bank : field;
+              cols.push(c.r, c.g, c.b);
               const px = seg.x1 + vx * t + nx * side * d;
               const pz = seg.z1 + vz * t + nz * side * d;
               // every shoulder vertex rides the SAME physics terrain — the
@@ -412,6 +602,7 @@ function SeasonRoads({ world }: { world: SeasonWorld }) {
             }
             const sk = new THREE.BufferGeometry();
             sk.setAttribute("position", new THREE.BufferAttribute(new Float32Array(pts), 3));
+            sk.setAttribute("color", new THREE.BufferAttribute(new Float32Array(cols), 3));
             sk.setIndex([0, 1, 2, 0, 2, 3]);
             sk.computeVertexNormals();
             shoulders.push(sk);
@@ -453,12 +644,13 @@ function SeasonRoads({ world }: { world: SeasonWorld }) {
       plazaGeo: mergeGeometries(plazas),
       shoulderGeo: mergeGeometries(shoulders),
     };
-  }, [world]);
+  }, [world, pal]);
+  const roadMat = useMemo(() => (pal.snow ? makeWinterRoadMaterial() : null), [pal.snow]);
   return (
     <group>
-      {shoulderGeo && <mesh geometry={shoulderGeo} frustumCulled={false}><meshLambertMaterial color={pal.dirt} side={THREE.DoubleSide} /></mesh>}
-      {roadGeo && <mesh geometry={roadGeo} frustumCulled={false}><meshLambertMaterial color={pal.road} /></mesh>}
-      {lineGeo && <mesh geometry={lineGeo} frustumCulled={false}><meshBasicMaterial color={pal.roadLine} /></mesh>}
+      {shoulderGeo && <mesh geometry={shoulderGeo} frustumCulled={false}><meshLambertMaterial vertexColors side={THREE.DoubleSide} /></mesh>}
+      {roadGeo && <mesh geometry={roadGeo} frustumCulled={false}>{roadMat ? <primitive object={roadMat} attach="material" /> : <meshLambertMaterial color={pal.road} />}</mesh>}
+      {lineGeo && <mesh geometry={lineGeo} frustumCulled={false}><meshBasicMaterial color={pal.roadLine} transparent={!!pal.snow} opacity={pal.snow ? 0.55 : 1} /></mesh>}
       {plazaGeo && <mesh geometry={plazaGeo} frustumCulled={false}><meshLambertMaterial color={pal.plaza} /></mesh>}
     </group>
   );
@@ -561,147 +753,293 @@ function SeasonBuildings({ world }: { world: SeasonWorld }) {
 
 /* ---------------- themed tree pools ---------------- */
 
-function crownBuilder(kind: FoliageKind, pal: SeasonPalette): { crown: "cone" | "blob" | "palm" | "column"; color: number; color2: number } {
-  switch (kind) {
-    case "pine": return { crown: "cone", color: pal.crown, color2: pal.crown2 };
-    case "cypress": return { crown: "cone", color: pal.crown, color2: pal.crown2 };
-    case "oak": return { crown: "blob", color: pal.crown, color2: pal.crown2 };
-    case "sakura": return { crown: "blob", color: pal.crown, color2: pal.crown2 };
-    case "palm": return { crown: "palm", color: pal.crown, color2: pal.crown2 };
-    case "cactus": return { crown: "column", color: pal.crown, color2: pal.crown2 };
-    case "bamboo": return { crown: "column", color: pal.crown, color2: pal.crown2 };
-    default: return { crown: "blob", color: pal.trunk, color2: pal.crown }; // dead — bare
+/* ---------------- 🌲 trees — one welded model per species ----------------
+ * Every tree is ONE merged, vertex-coloured mesh in tree-local space (trunk +
+ * branches + crown), instanced with a single matrix: translate · yaw · lean ·
+ * scale. The old version placed trunk and crown as separate instances — the
+ * lean tilted only the trunk (crowns hovered off its tip), pine tier 2 sat on
+ * the needle-thin tip of tier 1 and oak canopies started above the trunk top,
+ * so tops read as floating. Welded, nothing can drift apart.
+ * Roots are sunk 0.6 u below the terrain sample so slopes never show a gap. */
+type TreeBuild = { geo: THREE.BufferGeometry; stumpH: number };
+
+function paint(g: THREE.BufferGeometry, fn: (x: number, y: number, z: number, ny: number, out: THREE.Color) => void) {
+  const ng = g.index ? g.toNonIndexed() : g;
+  ng.computeVertexNormals();
+  const pos = ng.attributes.position as THREE.BufferAttribute;
+  const nrm = ng.attributes.normal as THREE.BufferAttribute;
+  const col = new Float32Array(pos.count * 3);
+  const c = new THREE.Color();
+  for (let i = 0; i < pos.count; i++) {
+    fn(pos.getX(i), pos.getY(i), pos.getZ(i), nrm.getY(i), c);
+    col[i * 3] = c.r; col[i * 3 + 1] = c.g; col[i * 3 + 2] = c.b;
   }
+  ng.setAttribute("color", new THREE.BufferAttribute(col, 3));
+  ng.deleteAttribute("uv");
+  return ng;
 }
 
-function SeasonTrees({ world }: { world: SeasonWorld }) {
+function buildTree(kind: FoliageKind, pal: SeasonPalette, seed: number): TreeBuild {
+  const rnd = mulberry32(seed);
+  const snow = !!pal.snow;
+  const bark = new THREE.Color(pal.trunk), barkDark = bark.clone().multiplyScalar(0.7);
+  const leaf = new THREE.Color(pal.crown), leaf2 = new THREE.Color(pal.crown2);
+  const leafDark = leaf.clone().multiplyScalar(0.78);
+  const white = new THREE.Color(0xf3f7fc);
+  const parts: THREE.BufferGeometry[] = [];
+  /** tapered trunk/branch from a to b */
+  const limb = (ax: number, ay: number, az: number, bx: number, by: number, bz: number, r0: number, r1: number, seg = 6) => {
+    const dir = new THREE.Vector3(bx - ax, by - ay, bz - az);
+    const L = dir.length();
+    const g = new THREE.CylinderGeometry(r1, r0, L, seg, 1);
+    g.translate(0, L / 2, 0);
+    g.applyQuaternion(new THREE.Quaternion().setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize()));
+    g.translate(ax, ay, az);
+    parts.push(paint(g, (_x, y, _z, ny, o) => { o.copy(bark).lerp(barkDark, 0.5 + 0.5 * Math.sin(y * 7)); if (snow && ny > 0.6) o.lerp(white, 0.7); }));
+  };
+  /** root flare: a squat cone hugging the ground */
+  const flare = (r: number) => {
+    const g = new THREE.ConeGeometry(r, 0.9, 7, 1, true);
+    g.translate(0, -0.15, 0);
+    parts.push(paint(g, (_x, _y, _z, _n, o) => o.copy(barkDark)));
+  };
+  /** jagged, droopy cone tier (conifers) */
+  const tier = (y0: number, h: number, r: number) => {
+    const g = new THREE.ConeGeometry(r, h, 11, 3);
+    const pos = g.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const y = pos.getY(i);
+      const k = (h / 2 - y) / h; // 0 tip → 1 rim
+      if (k > 0.98) { // rim: ragged branch tips that droop
+        const f = 0.8 + rnd() * 0.42;
+        pos.setX(i, pos.getX(i) * f); pos.setZ(i, pos.getZ(i) * f);
+        pos.setY(i, y - rnd() * 0.32 * h);
+      } else if (k > 0.3) {
+        const f = 0.92 + rnd() * 0.16;
+        pos.setX(i, pos.getX(i) * f); pos.setZ(i, pos.getZ(i) * f);
+      }
+    }
+    g.rotateY(rnd() * Math.PI);
+    g.translate(0, y0 + h / 2, 0);
+    parts.push(paint(g, (_x, y, _z, ny, o) => {
+      const k = Math.min(1, Math.max(0, (y - y0) / h)); // 0 rim … 1 tip
+      o.copy(leafDark).lerp(leaf, Math.min(1, k * 1.6)).lerp(leaf2, Math.max(0, k - 0.6));
+      if (ny < -0.2) o.copy(leafDark).multiplyScalar(0.8); // the shaded underside
+      if (snow) {
+        // snow loads the upper face of every tier and frosts the branch tips
+        // (the drooped rim faces are what you see from above — they carry it too)
+        const load = ny > 0.3 ? 0.15 + k * 0.6 + (rnd() < 0.3 ? 0.35 : 0) : 0;
+        if (load > 0) o.lerp(white, Math.min(0.9, load));
+      }
+    }));
+  };
+  /** lumpy canopy blob (deciduous) */
+  const lump = (x: number, y: number, z: number, r: number, base: THREE.Color, base2: THREE.Color) => {
+    let g: THREE.BufferGeometry = new THREE.IcosahedronGeometry(r, 1);
+    g.deleteAttribute("normal"); g.deleteAttribute("uv");
+    g = mergeVerts(g);
+    const pos = g.attributes.position as THREE.BufferAttribute;
+    for (let i = 0; i < pos.count; i++) {
+      const f = 0.82 + rnd() * 0.3;
+      pos.setXYZ(i, pos.getX(i) * f, pos.getY(i) * f * 0.88, pos.getZ(i) * f);
+    }
+    g.translate(x, y, z);
+    parts.push(paint(g, (_x, yy, _z, ny, o) => {
+      o.copy(base).multiplyScalar(0.7).lerp(base2, Math.min(1, Math.max(0, (yy - (y - r)) / (2 * r))));
+      if (ny < -0.3) o.multiplyScalar(0.75);
+      if (snow && ny > 0.45) o.lerp(white, 0.82);
+    }));
+  };
+  let stumpH = 0.55;
+  switch (kind) {
+    case "pine":
+    case "cypress": {
+      const slim = kind === "cypress" ? 0.55 : 1;
+      flare(0.5);
+      limb(0, -0.6, 0, 0, 6.2, 0, 0.3, 0.07, 7);
+      const tiers = kind === "cypress" ? 6 : 5;
+      for (let k = 0; k < tiers; k++) {
+        const f = k / tiers;
+        tier(1.05 + k * (5.6 / tiers) * 0.95, (2.5 - f * 1.1) * (kind === "cypress" ? 0.95 : 1), (1.95 - f * 1.45) * slim);
+      }
+      break;
+    }
+    case "oak":
+    case "sakura": {
+      const pink = kind === "sakura";
+      const c1 = pink ? new THREE.Color(pal.crown) : leaf, c2 = pink ? new THREE.Color(pal.crown2) : leaf2;
+      flare(0.55);
+      limb(0, -0.6, 0, 0.1, 3.6, 0, 0.34, 0.2, 7);
+      const blobs: [number, number, number, number][] = [];
+      for (let k = 0; k < 6; k++) {
+        const a = (k / 6) * Math.PI * 2 + rnd() * 0.6;
+        const rr = k === 0 ? 0 : 0.95 + rnd() * 0.5;
+        blobs.push([Math.cos(a) * rr, 4.0 + rnd() * 1.1 + (k === 0 ? 0.9 : 0), Math.sin(a) * rr, 1.05 + rnd() * 0.45]);
+      }
+      // branches grow INTO the lumps — the canopy is held up, never floating
+      for (const [x, y, z] of blobs.slice(1, 5)) limb(0.08, 2.9, 0, x * 0.8, y - 0.2, z * 0.8, 0.14, 0.06, 5);
+      for (const [x, y, z, r] of blobs) lump(x, y, z, r, c1, c2);
+      break;
+    }
+    case "palm": {
+      flare(0.42);
+      // curved trunk: segments bending progressively
+      let x = 0, y = -0.6, a = 0;
+      for (let k = 0; k < 6; k++) {
+        a += 0.06; const L = 1.05;
+        const nx = x + Math.sin(a) * L, ny = y + Math.cos(a) * L;
+        limb(x, y, 0, nx, ny, 0, 0.24 - k * 0.02, 0.22 - k * 0.02, 6);
+        x = nx; y = ny;
+      }
+      for (let k = 0; k < 8; k++) { // drooping fronds
+        const ang = (k / 8) * Math.PI * 2 + rnd() * 0.3;
+        const g = new THREE.ConeGeometry(0.32, 2.6, 4, 1);
+        g.scale(1, 1, 0.25);
+        g.translate(0, 1.3, 0);
+        g.rotateZ(-Math.PI / 2 + 0.55 + rnd() * 0.35);
+        g.rotateY(ang);
+        g.translate(x, y + 0.1, 0);
+        parts.push(paint(g, (_x, _y, _z, ny, o) => { o.copy(leaf).lerp(leaf2, 0.5); if (ny < 0) o.multiplyScalar(0.7); }));
+      }
+      stumpH = 0.7;
+      break;
+    }
+    case "cactus": {
+      const green = (g: THREE.BufferGeometry) => parts.push(paint(g, (_x, _y, _z, ny, o) => { o.copy(leaf).lerp(leafDark, ny < 0 ? 0.5 : 0); if (snow && ny > 0.7) o.lerp(white, 0.8); }));
+      const col = (x: number, y0: number, h: number, r: number) => { const g = new THREE.CapsuleGeometry(r, h, 3, 8); g.translate(x, y0 + h / 2 + r, 0); green(g); };
+      col(0, -0.6, 3.4, 0.36);
+      const arm = (side: number, y: number, h: number) => {
+        const g = new THREE.CylinderGeometry(0.2, 0.2, 0.7, 7); g.rotateZ(Math.PI / 2); g.translate(side * 0.55, y, 0); green(g);
+        col(side * 0.9, y - 0.2, h, 0.22);
+      };
+      arm(1, 1.4, 1.1); arm(-1, 2.0, 0.8);
+      stumpH = 0;
+      break;
+    }
+    case "bamboo": {
+      for (let k = 0; k < 4; k++) {
+        const ox = (rnd() - 0.5) * 0.7, oz = (rnd() - 0.5) * 0.7, h = 3.6 + rnd() * 1.6;
+        const g = new THREE.CylinderGeometry(0.08, 0.1, h + 0.6, 6, 4);
+        g.translate(ox, h / 2 - 0.3, oz);
+        parts.push(paint(g, (_x, y, _z, _n, o) => { o.copy(leaf2).lerp(leafDark, (Math.floor(y * 2) % 2) * 0.25); }));
+        for (let j = 0; j < 3; j++) {
+          const lf = new THREE.ConeGeometry(0.12, 0.9, 3, 1); lf.rotateZ(Math.PI / 2 + 0.4); lf.rotateY(rnd() * 6.28);
+          lf.translate(ox, h - 0.6 - j * 0.5, oz);
+          parts.push(paint(lf, (_x, _y, _z, _n, o) => o.copy(leaf)));
+        }
+      }
+      stumpH = 0;
+      break;
+    }
+    default: { // dead / bare
+      flare(0.45);
+      limb(0, -0.6, 0, 0, 3.4, 0, 0.3, 0.1, 6);
+      for (let k = 0; k < 5; k++) {
+        const a = rnd() * Math.PI * 2, y0 = 1.6 + rnd() * 1.6;
+        limb(0, y0, 0, Math.cos(a) * (0.9 + rnd()), y0 + 0.8 + rnd() * 0.8, Math.sin(a) * (0.9 + rnd()), 0.1, 0.03, 4);
+      }
+    }
+  }
+  const geo = mergeGeometries(parts.map((g) => { const n = g.clone(); for (const k of Object.keys(n.attributes)) if (k !== "position" && k !== "normal" && k !== "color") n.deleteAttribute(k); return n; }))!;
+  geo.computeBoundingSphere();
+  return { geo, stumpH };
+}
+/** weld duplicate vertices (so jittering a lump never cracks it open) */
+function mergeVerts(g: THREE.BufferGeometry): THREE.BufferGeometry {
+  return BufferGeometryUtils.mergeVertices(g, 1e-4);
+}
+
+function SeasonTrees({ world, engine }: { world: SeasonWorld; engine: GameEngine }) {
   const pal = world.def.pal;
   const foliage = world.def.foliage;
-  const pools = useMemo(
-    () => foliage.map((k) => ({ kind: k, ...crownBuilder(k, pal) })),
-    [foliage, pal],
-  );
   const byPool = useMemo(() => {
-    const lists: { x: number; z: number; s: number }[][] = pools.map(() => []);
-    for (const t of world.trees) {
-      const k = Math.min(t.kind, pools.length - 1);
-      lists[k].push({ x: t.x, z: t.z, s: t.s });
-    }
+    const lists: { i: number; x: number; z: number; s: number }[][] = foliage.map(() => []);
+    world.trees.forEach((t, i) => {
+      const k = Math.min(t.kind, foliage.length - 1);
+      lists[k].push({ i, x: t.x, z: t.z, s: t.s });
+    });
     return lists;
-  }, [world, pools]);
+  }, [world, foliage]);
   return (
     <group>
-      {pools.map((p, i) => (
-        <TreePool key={i} kind={p.kind} crown={p.crown} color={p.color} color2={p.color2} pal={pal}
-          items={byPool[i]} terrain={world.map.terrain} />
+      {foliage.map((kind, k) => (
+        <TreePool key={k} kind={kind} pal={pal} items={byPool[k]} terrain={world.map.terrain} engine={engine} seed={k * 7919 + 13} />
       ))}
     </group>
   );
 }
 
-function TreePool({ kind, crown, color, color2, pal, items, terrain }: {
-  kind: FoliageKind; crown: "cone" | "blob" | "palm" | "column"; color: number; color2: number;
-  pal: SeasonPalette; items: { x: number; z: number; s: number }[];
-  terrain: (x: number, z: number) => number;
+function TreePool({ kind, pal, items, terrain, engine, seed }: {
+  kind: FoliageKind; pal: SeasonPalette; items: { i: number; x: number; z: number; s: number }[];
+  terrain: (x: number, z: number) => number; engine: GameEngine; seed: number;
 }) {
-  const trunk = useRef<THREE.InstancedMesh>(null!);
-  const crownRef = useRef<THREE.InstancedMesh>(null!);
-  const crown2Ref = useRef<THREE.InstancedMesh>(null!);
-  const snowRef = useRef<THREE.InstancedMesh>(null!);
+  // two variants per species so a forest isn't a clone army
+  const builds = useMemo(() => [buildTree(kind, pal, seed), buildTree(kind, pal, seed + 101)], [kind, pal, seed]);
+  const refs = [useRef<THREE.InstancedMesh>(null!), useRef<THREE.InstancedMesh>(null!)];
+  const stump = useRef<THREE.InstancedMesh>(null!);
+  const ver = useRef(-1);
   const N = Math.max(1, items.length);
-  useLayoutEffect(() => {
-    const m = new THREE.Matrix4();
-    const q = new THREE.Quaternion();
-    const up = new THREE.Vector3(0, 1, 0);
-    items.forEach((t, i) => {
+  const mat = useMemo(() => new THREE.MeshLambertMaterial({ vertexColors: true, flatShading: true }), []);
+  const pose = useMemo(() => items.map((t) => {
+    const r = mulberry32(Math.floor(t.x * 73.1 + t.z * 19.7) | 0);
+    const lean = kind === "palm" ? 0.12 : 0.035;
+    return {
+      v: r() < 0.5 ? 0 : 1,
+      yaw: r() * Math.PI * 2,
+      leanX: (r() - 0.5) * 2 * lean, leanZ: (r() - 0.5) * 2 * lean,
+      tint: 0.86 + r() * 0.22,
+      hue: (r() - 0.5) * 0.03,
+    };
+  }), [items, kind]);
+  const apply = () => {
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), e = new THREE.Euler();
+    const pos = new THREE.Vector3(), scl = new THREE.Vector3();
+    const zero = new THREE.Matrix4().makeScale(0, 0, 0);
+    const col = new THREE.Color();
+    const counts = [0, 0];
+    let sk = 0;
+    items.forEach((t, j) => {
+      const P = pose[j];
+      const felled = engine.felled.has(t.i);
       const y = terrain(t.x, t.z);
-      const s = t.s;
-      const bare = kind === "dead";
-      const th = kind === "cactus" ? 2.6 * s : kind === "bamboo" ? 3.6 * s : bare ? 2.6 * s : 2.2 * s;
-      const lean = kind === "palm" ? 0.16 * s : kind === "cactus" || kind === "bamboo" ? 0.04 : 0.05 * s;
-      // trunk — a lean tilts the whole tree for the windswept kits
-      q.setFromAxisAngle(new THREE.Vector3(0, 0, 1), lean);
-      m.compose(new THREE.Vector3(t.x, y + th / 2, t.z), q, new THREE.Vector3(kind === "bamboo" ? 0.22 * s : 0.5 * s, th, 0.5 * s));
-      trunk.current.setMatrixAt(i, m);
-      const cy = y + th;
-      if (crown === "cone") {
-        const ch = kind === "cypress" ? 3.4 * s : 4.6 * s;
-        const cw = kind === "cypress" ? 1.15 * s : 1.75 * s;
-        q.setFromAxisAngle(up, 0);
-        m.compose(new THREE.Vector3(t.x, cy + ch / 2 - 0.3, t.z), q, new THREE.Vector3(cw, ch, cw));
-        crownRef.current.setMatrixAt(i, m);
-        // second tier + snow cap on pines
-        const ch2 = ch * 0.5;
-        m.compose(new THREE.Vector3(t.x, cy + ch - 0.5, t.z), q, new THREE.Vector3(cw * 0.62, ch2, cw * 0.62));
-        crown2Ref.current.setMatrixAt(i, m);
-        if (pal.snow) {
-          m.compose(new THREE.Vector3(t.x, cy + ch + ch2 * 0.35, t.z), q, new THREE.Vector3(cw * 0.5, ch2 * 0.75, cw * 0.5));
-          snowRef.current.setMatrixAt(i, m);
-        }
-      } else if (crown === "blob") {
-        const cr = (kind === "sakura" ? 1.9 : 2.3) * s;
-        q.setFromAxisAngle(up, 0);
-        m.compose(new THREE.Vector3(t.x, cy + cr * 0.75, t.z), q, new THREE.Vector3(cr, cr * 1.12, cr));
-        crownRef.current.setMatrixAt(i, m);
-        m.compose(new THREE.Vector3(t.x + cr * 0.45, cy + cr * 1.15, t.z - cr * 0.3), q, new THREE.Vector3(cr * 0.62, cr * 0.62, cr * 0.62));
-        crown2Ref.current.setMatrixAt(i, m);
-      } else if (crown === "palm") {
-        q.setFromAxisAngle(up, 0);
-        const cr = 1.85 * s;
-        m.compose(new THREE.Vector3(t.x + lean * th * 0.9, cy + 0.4, t.z), q, new THREE.Vector3(cr, cr * 0.4, cr));
-        crownRef.current.setMatrixAt(i, m);
-        m.compose(new THREE.Vector3(t.x + lean * th * 0.5, cy + 1.15, t.z), q, new THREE.Vector3(cr * 0.7, cr * 0.3, cr * 0.7));
-        crown2Ref.current.setMatrixAt(i, m);
-      } else { // column — cactus / bamboo (bamboo gets a slim crown tuft)
-        const ch = kind === "cactus" ? 1.7 * s : 0.9 * s;
-        q.setFromAxisAngle(up, 0);
-        m.compose(new THREE.Vector3(t.x, cy + ch / 2 - 0.2, t.z), q, new THREE.Vector3(kind === "bamboo" ? 0.5 : 0.75, ch, kind === "bamboo" ? 0.5 : 0.75));
-        crownRef.current.setMatrixAt(i, m);
-        if (kind === "cactus") {
-          // saguaro arms
-          m.compose(new THREE.Vector3(t.x + 0.62 * s, cy + 0.55 * s, t.z), q, new THREE.Vector3(0.42 * s, 1.15 * s, 0.42 * s));
-          crown2Ref.current.setMatrixAt(i, m);
-        }
-      }
-      if (pal.snow && crown !== "cone") {
-        // snow caps blanket the canopy tops
-        const cr = crown === "blob" ? 1.9 * s : 1.2 * s;
-        q.setFromAxisAngle(up, 0);
-        m.compose(new THREE.Vector3(t.x, cy + (crown === "blob" ? 1.85 : 1.1) * s, t.z), q, new THREE.Vector3(cr, cr * 0.38, cr));
-        snowRef.current.setMatrixAt(i, m);
+      e.set(P.leanX, P.yaw, P.leanZ, "YXZ"); q.setFromEuler(e);
+      pos.set(t.x, y, t.z);
+      const sc = t.s * (kind === "pine" ? 0.95 : kind === "cypress" ? 0.9 : 1);
+      scl.set(sc, sc, sc);
+      m.compose(pos, q, scl);
+      const mesh = refs[P.v].current;
+      const slot = counts[P.v]++;
+      mesh.setMatrixAt(slot, felled ? zero : m);
+      col.setRGB(1, 1, 1).offsetHSL(P.hue, 0, 0).multiplyScalar(P.tint);
+      mesh.setColorAt(slot, col);
+      if (felled && builds[0].stumpH > 0) {
+        // 🪓 felled → a sawn stump stays behind
+        m.compose(pos.set(t.x, y + builds[0].stumpH * 0.5 * sc - 0.3, t.z), q.identity(), scl.set(0.55 * sc, builds[0].stumpH * sc + 0.3, 0.55 * sc));
+        stump.current.setMatrixAt(sk++, m);
       }
     });
-    trunk.current.count = items.length;
-    crownRef.current.count = kind === "dead" ? 0 : items.length;
-    crown2Ref.current.count = kind === "dead" ? 0 : items.length;
-    snowRef.current.count = pal.snow ? items.length : 0;
-    [trunk, crownRef, crown2Ref, snowRef].forEach((r) => {
+    refs.forEach((r, k) => {
+      r.current.count = counts[k];
       r.current.instanceMatrix.needsUpdate = true;
+      if (r.current.instanceColor) r.current.instanceColor.needsUpdate = true;
     });
-  }, [items, terrain, kind, crown, pal]);
+    stump.current.count = sk;
+    stump.current.instanceMatrix.needsUpdate = true;
+  };
+  useLayoutEffect(() => { apply(); ver.current = engine.fellVersion; }, [items, pose, builds, terrain, engine]);
+  useFrame(() => {
+    if (engine.fellVersion === ver.current) return;
+    ver.current = engine.fellVersion;
+    apply();
+  });
   return (
     <group>
-      <instancedMesh ref={trunk} args={[undefined, undefined, N]} frustumCulled={false}>
-        <cylinderGeometry args={[0.7, 1, 1, 6]} />
+      {builds.map((b, k) => (
+        <instancedMesh key={k} ref={refs[k]} args={[b.geo, mat, N]} frustumCulled={false} castShadow={false} />
+      ))}
+      <instancedMesh ref={stump} args={[undefined, undefined, N]} frustumCulled={false}>
+        <cylinderGeometry args={[0.32, 0.42, 1, 8]} />
         <meshLambertMaterial color={pal.trunk} />
-      </instancedMesh>
-      <instancedMesh ref={crownRef} args={[undefined, undefined, N]} frustumCulled={false}>
-        {crown === "cone"
-          ? <coneGeometry args={[0.5, 1, 7]} />
-          : crown === "palm"
-            ? <sphereGeometry args={[0.5, 7, 5]} />
-            : <sphereGeometry args={[0.5, 8, 6]} />}
-        <meshLambertMaterial color={color} />
-      </instancedMesh>
-      <instancedMesh ref={crown2Ref} args={[undefined, undefined, N]} frustumCulled={false}>
-        {crown === "cone"
-          ? <coneGeometry args={[0.5, 1, 7]} />
-          : <sphereGeometry args={[0.5, 7, 5]} />}
-        <meshLambertMaterial color={color2} />
-      </instancedMesh>
-      <instancedMesh ref={snowRef} args={[undefined, undefined, N]} frustumCulled={false} visible={pal.snow}>
-        <sphereGeometry args={[0.5, 7, 5]} />
-        <meshLambertMaterial color="#f4f8fc" />
       </instancedMesh>
     </group>
   );
@@ -1336,7 +1674,7 @@ export function SeasonWorldView({ clockRef, engine }: { clockRef: React.MutableR
       <SeasonRim world={world} />
       <group ref={staticRoot}>
         <SeasonBuildings world={world} />
-        <SeasonTrees world={world} />
+        <SeasonTrees world={world} engine={engine} />
         <SeasonGlbs world={world} />
         <SeasonRocks world={world} engine={engine} />
         <SeasonLamps world={world} clockRef={clockRef} />

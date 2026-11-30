@@ -43,6 +43,8 @@ export const AUTO_EJECT_R = 585;
  *  landing is a safe one. BOTH gates must pass: speed alone would fire while
  *  sprinting down a steep scree slope, height alone on slow floaty slips. */
 export const AUTO_CHUTE_VY = 13;     // fall speed that arms the pack (u/s)
+export const FALL_SAFE_VY = 11;     // landing faster than this hurts (a jump returns ≈ 9 u/s)
+export const FALL_DMG_PER_U = 5;    // hp lost per u/s above the safe speed
 export const AUTO_CHUTE_MIN_H = 7;   // minimum air still below the feet (u)
 /** The world grew! City → farmland → BIG jungle → DEEP jungle → climbable ⛰️ mountains → wall. */
 export const WALL_RADIUS = 712;
@@ -928,6 +930,8 @@ export const ZONE_DRAIN_BASE = 4;    // hp/s outside the wall at level 1
 export const ZONE_DRAIN_STEP = 1.8;  // extra hp/s per extra level (late walls bite harder)
 export const ZONE_GRACE_S = 14;      // seconds after a shrink before the drain hits full strength
 export const ZONE_WALL_H = 26;       // visual height of the transparent wall (u)
+/** 🧱 seconds the wall takes to SWEEP in to its new ring at sunrise (visible, not a snap) */
+export const ZONE_SHRINK_S = 22;
 export const DAWN_WARN_S = 30;       // 🌅 pre-dawn warning — the last 30s of every night warn
                                      // everyone the SUNRISE wall would catch: bots sprint home, the
                                      // HUD screams, an amber preview ring marks where dawn will land

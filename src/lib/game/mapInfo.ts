@@ -66,6 +66,10 @@ export interface MapInfo {
   ringR: number;
   /** zone label at a point (HUD "Farmland" etc.) */
   zones(x: number, z: number): Zone;
+  /** ❄ snow season — ground is snow with frozen ice ponds (footsteps, shading) */
+  snow?: boolean;
+  /** 🛣 road centre-line segments (seasonal arenas) — surface lookups */
+  roadSegs?: readonly { x1: number; z1: number; x2: number; z2: number; w: number }[];
 }
 
 /** The original town island — every value mirrors the legacy constants. */

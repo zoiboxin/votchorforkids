@@ -109,7 +109,7 @@ export function attachNet(opts: AttachNetOpts): NetHandle {
         : engine.player.face,
       hp: engine.hp,
       sprint: engine.player.sprinting,
-      air: engine.player.y > 0.12,
+      air: engine.playerAirborne(),
       beast: engine.youPossessed && engine.phase === "night",
       dead: engine.lost,
       drive: !!engine.drive,

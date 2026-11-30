@@ -64,3 +64,4 @@ chat-service.log
 mini-services/chat-service/chat.db
 mini-services/chat-service/chat.db-shm
 mini-services/chat-service/chat.db-wal
+.run/

@@ -2,7 +2,7 @@ import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { AGE_STATS, ITEMS, POLICE_UNIFORM, policeOutfitOf, type Appearance } from "./constants";
 import { loadGlbTemplate, makeGlbInstance, crossToGlb, setGlbLocomotion, glbApplyBone, glbHipsTo, glbOvEase, tintGlbZombie, POLICE_CHAR, type GlbInstance } from "./glbCharacters";
-import { CLIPS, PUNCH_CYCLE, SWORD_CYCLE, glbActUpdate, glbActName, glbWantAct, glbStopAct, glbWarmClip, glbEdge, glbCycleNext, glbEnsureClips, glbClipReady } from "./clipLibrary";
+import { CLIPS, PUNCH_CYCLE, SWORD_CYCLE, glbActUpdate, glbActLegDamp, glbActName, glbWantAct, glbStopAct, glbWarmClip, glbEdge, glbCycleNext, glbEnsureClips, glbClipReady } from "./clipLibrary";
 import { isWeaponKind, loadWeaponTemplate, makeWeaponInstance, weaponReady, WEAPON_FILES } from "./weapons";
 
 /* ------------------------------------------------------------------ */
@@ -738,6 +738,8 @@ function poseGlbCharacter(g: THREE.Object3D, st: GlbInstance, speed: number, t: 
 
   // priority chain — the first state that claims the body owns the slot
   let claimed = false;
+  /** 👣 moving on foot → action clips layer over the upper body only (legs keep striding) */
+  const moving = speed > 1.1 && !o.airborne;
   if (!CLIPS_OFF) {
   if (o.drive || o.bike || o.death) {
     if (actN) glbStopAct(st); // hard poses keep their procedural ownership
@@ -789,11 +791,11 @@ function poseGlbCharacter(g: THREE.Object3D, st: GlbInstance, speed: number, t: 
   if (!claimed && !NO_EDGE && hurtEdge) {
     // 🛡️ hurt while holding a blade → the real Sword block (a parry read);
     // bare hands take the knockback stagger
-    claimed = glbWantAct(st, swordish ? CLIPS.swordBlock : CLIPS.knockback, { loop: false, fade: 0.07 });
+    claimed = glbWantAct(st, swordish ? CLIPS.swordBlock : CLIPS.knockback, { loop: false, fade: 0.07, upper: moving });
   }
-  if (!claimed && !NO_EDGE && atkEdge) claimed = glbWantAct(st, CLIPS.zombieAttack, { loop: false, fade: 0.06 });
+  if (!claimed && !NO_EDGE && atkEdge) claimed = glbWantAct(st, CLIPS.zombieAttack, { loop: false, fade: 0.06, upper: moving });
   if (!claimed && !NO_EDGE && !NO_PUNCH && (o.swing ?? 0) > 0 && !o.detained) {
-    if (bareHand && swingEdge) claimed = glbWantAct(st, glbCycleNext(st, PUNCH_CYCLE), { loop: false, fade: 0.055 });
+    if (bareHand && swingEdge) claimed = glbWantAct(st, glbCycleNext(st, PUNCH_CYCLE), { loop: false, fade: 0.055, upper: moving });
     else if (swordish && swingEdge) {
       // ⚔️ attack types: striking ON THE MOVE (a running slash) plays the real
       // Sword dash lunge; standing hits rotate the six-attack combo cycle
@@ -801,12 +803,12 @@ function poseGlbCharacter(g: THREE.Object3D, st: GlbInstance, speed: number, t: 
       claimed = glbWantAct(
         st,
         onTheMove ? CLIPS.swordDash : glbCycleNext(st, SWORD_CYCLE),
-        { loop: false, fade: 0.05 },
+        { loop: false, fade: 0.05, upper: moving && !onTheMove },
       );
     }
   }
   if (!claimed && !NO_EDGE && pickEdge && speed < 3) claimed = glbWantAct(st, CLIPS.pickUp, { loop: false, fade: 0.12 });
-  if (!claimed && !NO_EDGE && eatEdge && speed < 2.5) claimed = glbWantAct(st, CLIPS.eating, { loop: false, fade: 0.12 });
+  if (!claimed && !NO_EDGE && eatEdge) claimed = glbWantAct(st, CLIPS.eating, { loop: false, fade: 0.12, upper: moving });
   if (!claimed) {
     if (o.dance) claimed = glbWantAct(st, CLIPS.dance, { fade: 0.18 });
     else if (actN === CLIPS.dance) glbStopAct(st);
@@ -829,8 +831,8 @@ function poseGlbCharacter(g: THREE.Object3D, st: GlbInstance, speed: number, t: 
   // while a hard pose owns the body (drive / death / get-up) the legs keep
   // feeding the mixer but the overlay slerps over them, so transitions stay smooth
   setGlbLocomotion(st, o.drive || o.bike || o.death || o.getup ? Math.min(speed, 0.3) : speed, {
-    damp: actW,
-    ...(o.zombie && zReady ? { idleClip: CLIPS.zombieIdle, walkClip: CLIPS.zombieWalk, runClip: CLIPS.zombieWalk }
+    damp: CLIPS_OFF ? 0 : glbActLegDamp(st),
+    ...(o.zombie && zReady ? { idleClip: CLIPS.zombieIdle, walkClip: CLIPS.zombieWalk, runClip: "Run" }
       : gs.airSwap ? { walkClip: gs.airSwap, runClip: gs.airSwap } : {}),
   });
   st.mixer.update(dt); // callers only pose VISIBLE bodies — free animation LOD

@@ -64,6 +64,31 @@ export interface SeasonWorld extends World {
   glb: GlbPlace[];
 }
 
+/* ---------------- ❄ snow & ice surface ---------------- */
+const sm01 = (a: number, b: number, x: number) => { const t = Math.min(1, Math.max(0, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+/** 0 = powder snow … 1 = bare glazed ice. Frozen ponds ~50-140 u across where a
+ *  warped low-frequency field peaks, biased toward hollows (meltwater pools and
+ *  refreezes). SHARED by the ground shader and the footstep surface lookup so
+ *  what you see is what you hear. `h` = terrain height at the point. */
+export function snowIceMask(x: number, z: number, h: number): number {
+  const f = Math.sin(x * 0.0105 + Math.sin(z * 0.006) * 2.0) * Math.sin(z * 0.0128 - Math.cos(x * 0.0071) * 1.8)
+          + 0.45 * Math.sin(x * 0.027 + 1.3) * Math.sin(z * 0.031 - 0.4);
+  const low = 1 - sm01(-1.5, 1.5, h);
+  return sm01(0.7, 0.88, f + low * 0.18);
+}
+/** distance from (x,z) to the nearest road EDGE (≤ 0 = on the tarmac) */
+export function roadEdgeDist(segs: readonly { x1: number; z1: number; x2: number; z2: number; w: number }[], x: number, z: number): number {
+  let best = Infinity;
+  for (const seg of segs) {
+    const vx = seg.x2 - seg.x1, vz = seg.z2 - seg.z1;
+    const L2 = vx * vx + vz * vz || 1;
+    const t = Math.min(1, Math.max(0, ((x - seg.x1) * vx + (z - seg.z1) * vz) / L2));
+    const d = Math.hypot(x - (seg.x1 + vx * t), z - (seg.z1 + vz * t)) - seg.w / 2;
+    if (d < best) best = d;
+  }
+  return best;
+}
+
 /* ---------------- 🌄 terrain ---------------- */
 
 const smooth01 = (k: number) => { const t = Math.min(1, Math.max(0, k)); return t * t * (3 - 2 * t); };
@@ -72,8 +97,22 @@ const smooth01 = (k: number) => { const t = Math.min(1, Math.max(0, k)); return 
  *  flat near POIs & roads. The layered octaves read as REAL countryside:
  *  broad ridges (~600 u wavelength), rolling mounds (~180 u) and a fine bumpy
  *  skin (~55 u) — mountains stay in the rim band, villages stay buildable. */
-function makeSeasonTerrain(pois: SeasonPoi[], roads: RoadSeg[], wallR: number) {
-  const base = (x: number, z: number) =>
+function makeSeasonTerrain(pois: SeasonPoi[], roads: RoadSeg[], wallR: number, snow = false) {
+  /* ❄ wind-sculpted SNOW DRIFTS — snow seasons only. Real snowfields are never
+   * flat: the wind piles sharp-crested drifts (sastrugi) with soft hollows in
+   * between. Domain-warped ridged waves (~45–110 u apart, well above the ground
+   * mesh's ~9 u grid so every crest is resolved) add ≈ ±0.6 u of relief. This
+   * is part of the SHARED terrain function — the mesh, the soles of every soul
+   * and the cars all ride it — and POI plateaus / road profiles still flatten
+   * it where the village needs level ground. */
+  const ridge = (u: number) => 1 - Math.abs(Math.sin(u)); // soft valleys, crisp crests
+  const drifts = (x: number, z: number) => {
+    const wx = x + 38 * Math.sin(z * 0.011 + 0.7), wz = z + 38 * Math.sin(x * 0.009 - 1.2);
+    return 0.52 * (ridge(wx * 0.047 + wz * 0.026 + 0.9) - 0.5)
+         + 0.26 * (ridge(wz * 0.083 - wx * 0.031 + 2.1) - 0.5)
+         + 0.1 * Math.sin(x * 0.131 + 0.4) * Math.sin(z * 0.117 - 0.9);
+  };
+  const base = (x: number, z: number) => (snow ? drifts(x, z) : 0) +
     3.1 * Math.sin(x * 0.0031 + z * 0.0027) * Math.cos(x * 0.0018 - z * 0.0035) +
     1.55 * Math.sin(x * 0.0063 + 1.7) * Math.sin(z * 0.0057 + 0.6) +
     0.9 * Math.sin(x * 0.0115 - z * 0.0092 + 2.4) * Math.cos(x * 0.0071 + z * 0.0121) +
@@ -260,7 +299,7 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
   }
 
   /* ---- terrain (needs POI heights) ---- */
-  const { base, terrain } = makeSeasonTerrain(pois, roads, WALL_R);
+  const { base, terrain } = makeSeasonTerrain(pois, roads, WALL_R, !!def.pal.snow);
   for (const p of pois) p.h = base(p.x, p.z);
   // ⛰️ every road carries a graded profile: its END heights (snapped to a POI
   // plateau when the end lands inside one — stub roads melt INTO the square,
@@ -871,6 +910,8 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
     ringR: 520 * K,
     terrain,
     zones,
+    snow: !!def.pal.snow,
+    roadSegs: roads,
   };
 
   const world: SeasonWorld = {

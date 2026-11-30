@@ -478,6 +478,8 @@ export interface GlbInstance {
   actions: Record<string, THREE.AnimationAction>;
   cur: string;
   baseScale: number;
+  /** age-group body scale (kid 0.66 … young 1) — stride length scales with it */
+  ageScale: number;
   hip: number;
   handBone: THREE.Object3D | null;
   /** live bone map for overlay posing */
@@ -671,6 +673,7 @@ export function makeGlbInstance(slug: string, ageScale: number): GlbInstance | n
     actions,
     cur: actions.Idle ? "Idle" : "",
     baseScale: s,
+    ageScale,
     hip: tpl.hip * ageScale,
     handBone: scene.getObjectByName("attach-righthand") ?? null,
     bones,
@@ -726,17 +729,50 @@ export function setGlbLocomotion(
   for (const base of ["Idle", "Walk", "Run"]) {
     if (base !== idleN && base !== walkN && base !== runN) set(base, 0);
   }
-  set(idleN, iw); set(walkN, ww); set(runN, rw);
-  // stride cadence tracks ground speed (clamped — a frantic blur reads worse
-  // than a little foot-slide on the cartoon proportions). Walk plays ~35%
-  // faster than the old mapping: a brisk, purposeful survivor stride.
-  // 🚶 the upper clamp must sit ABOVE walk speed (7.2 u/s teen → ts 2.0) — the
-  // old 1.65 cap made the legs cycle ~15% slower than the ground covered, and
-  // every casual walk read as moon-SLIDING over the snow.
+  set(idleN, iw);
+  // 🧟 one clip can serve as BOTH walk and run (Zombie walk, air swaps) — its
+  // weight is the SUM; setting walk then run overwrote it with the run share
+  // (≈0 below sprint), leaving every chasing zombie with NO clip at all: a
+  // frozen body skating across the ground
+  if (walkN === runN) set(walkN, ww + rw);
+  else { set(walkN, ww); set(runN, rw); }
   const walk = st.actions[walkN];
-  if (walk && ww > 0.01) walk.setEffectiveTimeScale(clamp(speed / 3.6, 0.65, 2.1));
   const run = st.actions[runN];
-  if (run && rw > 0.01) run.setEffectiveTimeScale(clamp(speed / 9.0, 0.8, 1.55));
+  // stride-matched ground speed (u/s on a scale-1 body) of each walk clip, and
+  // the speed band where it hands over to the run — measured in-game by
+  // tracking the planted foot's world velocity (≈0 when cadence is right)
+  const GAIT: Record<string, { v: number; a: number; b: number }> = {
+    Walk: { v: 1.45, a: 2.6, b: 5.2 },
+    "Zombie walk": { v: 0.83, a: 1.5, b: 2.6 }, // the shamble is short-stepped — chasers break into a run
+  };
+  const g = GAIT[walkN];
+  if (g && runN !== walkN && walk && run) {
+    /* 👣 FOOT-LOCKED GAIT. Sliding came from: (1) the Walk clip's natural pace
+     * is ~1.5 u/s but players move at 5.5-7.2 u/s, so Walk was sped up 2-3×
+     * and its short stride skated; (2) Walk and Run blended at DIFFERENT
+     * cadences and unsynced phases; (3) kids (0.66 scale) got adult cadence;
+     * (4) zombies chased at 4.6 u/s on a 0.8 u/s shamble. Now speed is
+     * normalised by body scale, the gait hands over to Run where its stride
+     * matches the ground covered, and both clips share ONE cadence. */
+    const sN = speed / Math.max(0.3, st.ageScale);
+    const k = sstep01(g.a, g.b, sN);                   // 0 = walk gait · 1 = run gait
+    const tot = ww + rw;                               // = wIn · damp
+    set(walkN, tot * (1 - k)); set(runN, tot * k);
+    const wDur = walk.getClip().duration || 1.33, rDur = run.getClip().duration || 0.93;
+    const V_RUN = 6.2;
+    const tsW = clamp(sN / g.v, 0.55, 2.6);
+    const tsR = clamp(sN / V_RUN, 0.7, 2.1);
+    const cyc = tsW / wDur * (1 - k) + tsR / rDur * k; // shared cadence, cycles/s
+    walk.setEffectiveTimeScale(cyc * wDur);
+    run.setEffectiveTimeScale(cyc * rDur);
+    // lock the run phase to the walk phase (stock Walk/Run start on the same foot)
+    if (walkN === "Walk" && tot > 0.01) run.time = ((walk.time % wDur) / wDur) * rDur;
+  } else {
+    // air swaps (one clip as walk+run) keep the simple speed mapping
+    const both = walkN === runN;
+    if (walk && ww + (both ? rw : 0) > 0.01) walk.setEffectiveTimeScale(clamp(speed / 3.6, 0.55, 2.6));
+    if (run && !both && rw > 0.01) run.setEffectiveTimeScale(clamp(speed / 9.0, 0.8, 1.55));
+  }
   st.cur = rw > ww ? runN : ww > 0.01 ? walkN : idleN;
 }
 

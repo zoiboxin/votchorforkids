@@ -164,28 +164,12 @@ export function GameLoop({ engine, clockRef }: { engine: GameEngine; clockRef: C
     return ring;
   }, []);
 
-  // 🪂 THE DROP — the parachute canopy that pops overhead under CHUTE_ALT
-  const chute = useMemo(() => {
-    const grp = new THREE.Group();
-    const canopy = new THREE.Mesh(
-      new THREE.SphereGeometry(2.6, 18, 10, 0, Math.PI * 2, 0, Math.PI / 2),
-      new THREE.MeshLambertMaterial({ color: "#f59e0b", side: THREE.DoubleSide }),
-    );
-    canopy.position.y = 3.1;
-    grp.add(canopy);
-    const cordMat = new THREE.LineBasicMaterial({ color: "#3f3f46" });
-    for (let i = 0; i < 6; i++) {
-      const a = (i / 6) * Math.PI * 2;
-      const geo = new THREE.BufferGeometry().setFromPoints([
-        new THREE.Vector3(Math.cos(a) * 2.3, 3.05, Math.sin(a) * 2.3),
-        new THREE.Vector3(0, 1.0, 0),
-      ]);
-      grp.add(new THREE.Line(geo, cordMat));
-    }
-    grp.visible = false;
-    return grp;
-  }, []);
-
+  // 🪂 THE DROP — a modern RAM-AIR canopy (the rectangular parafoil real
+  // skydivers fly): 9 airfoil cells on an arched span, open cell mouths, tip
+  // stabilizers, cascading suspension lines to the shoulder risers, a slider
+  // and brake lines to the hands. It faces the glide direction, banks into
+  // turns, sways and SNAPS open with a short inflate when deployed.
+  const chute = useMemo(() => makeParafoil(), []);
   // ✈️ THE DROP — the shared DROPSHIP is the REAL polyfork regional turboprop
   // (kit module, deterministic knobs — the exact same airframe on every
   // client). Flight state: gear retracted + doors closed + take-off flaps,
@@ -257,7 +241,7 @@ export function GameLoop({ engine, clockRef }: { engine: GameEngine; clockRef: C
       bd = Math.atan2(Math.sin(bd), Math.cos(bd));
       beastMesh.rotation.y += bd * Math.min(1, dt * 14);
       poseCharacter(beastMesh, Math.hypot(p.vx, p.vz), engine.elapsed, {
-        airborne: p.y > 0.12,
+        airborne: engine.playerAirborne(),
         vy: p.vy,
         zombie: true,
         swing,
@@ -279,7 +263,7 @@ export function GameLoop({ engine, clockRef }: { engine: GameEngine; clockRef: C
       downEz = f * f * (3 - 2 * f);
     }
     poseCharacter(mesh, Math.hypot(p.vx, p.vz), engine.elapsed, {
-      airborne: p.y > 0.12,
+      airborne: engine.playerAirborne(),
       detained: engine.detainedT > 0,
       vy: p.vy,
       flip: engine.flipT > 0 ? engine.flipT / FLIP_S : 0,
@@ -402,13 +386,8 @@ export function GameLoop({ engine, clockRef }: { engine: GameEngine; clockRef: C
       (magnetRing.material as THREE.MeshBasicMaterial).opacity = 0.3 + Math.sin(performance.now() / 240) * 0.1;
     } else if (magnetRing.visible) magnetRing.visible = false;
 
-    // 🪂 the parachute canopy rides overhead while we glide to our drop
-    if (engine.deploy?.phase === "chute") {
-      chute.visible = true;
-      chute.position.set(p.x, p.y, p.z);
-      chute.rotation.y += dt * 0.4;
-    } else if (chute.visible) chute.visible = false;
-
+    // 🪂 the canopy flies over us while we glide to the drop
+    poseParafoil(chute, engine.deploy?.phase === "chute", p.x, p.y, p.z, p.face, engine.elapsed, dt);
     // ✈️ the dropship carries us along the shared flight line (ship phase);
     // the twin propellers stay disc-blurred fast while the lift cruises
     const shipPose = engine.deployShipPose();
@@ -2413,7 +2392,9 @@ export function ZoneWall({ engine }: { engine: GameEngine }) {
     // 🌅 PRE-DAWN PREVIEW RING — during the warning window the tighter circle
     // dawn will slam down glows amber on the ground: "run inside THIS" has a
     // target you can see in the world, not just read in the feed.
-    const dawnOn = engine.dawnLeft > 0 && engine.dawnOutside && !engine.won && !engine.lost;
+    const sweeping = engine.zoneShrinking();
+    // the amber ring also marks where a SWEEPING wall will stop
+    const dawnOn = (engine.dawnLeft > 0 && engine.dawnOutside && !engine.won && !engine.lost) || sweeping;
     // 🧱 the wall STAYS after an early solo win — the safe circle must keep
     // shrinking every dawn through night 7 (fixes "circle disappears at day 4-5").
     // The group also wakes for the dawn preview alone: night 1 has no wall yet,
@@ -2434,10 +2415,12 @@ export function ZoneWall({ engine }: { engine: GameEngine }) {
       const outside = Math.hypot(engine.player.x, engine.player.z) > R;
       const t = engine.elapsed;
       const pulse = 0.72 + Math.sin(t * 2.1) * 0.28;
-      const col = outside ? ZONE_BURN : ZONE_SAFE;
+      const col = outside ? ZONE_BURN : sweeping ? ZONE_DAWN : ZONE_SAFE;
       if (wallMat.current) {
         wallMat.current.color.set(col);
-        wallMat.current.opacity = (outside ? 0.34 : 0.24) * pulse + (outside ? 0.1 : 0);
+        // a moving wall glows brighter and flickers faster — it reads as ACTIVE
+        const movePulse = sweeping ? 0.75 + Math.sin(t * 6.5) * 0.25 : 1;
+        wallMat.current.opacity = ((outside ? 0.34 : 0.24) * pulse + (outside ? 0.1 : 0)) * (sweeping ? 1.6 * movePulse : 1);
       }
       if (ringMat.current) {
         ringMat.current.color.set(col);
@@ -2451,7 +2434,7 @@ export function ZoneWall({ engine }: { engine: GameEngine }) {
     if (dawnRing.current) {
       dawnRing.current.visible = dawnOn;
       if (dawnOn) {
-        const dR = engine.dawnWallRadius();
+        const dR = sweeping ? engine.zoneTargetRadius() : engine.dawnWallRadius();
         dawnRing.current.scale.set(dR, dR, 1);
         const t2 = engine.elapsed;
         if (dawnMat.current) dawnMat.current.opacity = 0.55 + Math.sin(t2 * 3.2) * 0.3;
@@ -2464,7 +2447,7 @@ export function ZoneWall({ engine }: { engine: GameEngine }) {
       <mesh ref={wall} position={[0, ZONE_WALL_H / 2, 0]}>
         <cylinderGeometry args={[1, 1, ZONE_WALL_H, 96, 1, true]} />
         <meshBasicMaterial
-          ref={wallMat} color={ZONE_SAFE} transparent opacity={0.24}
+          ref={wallMat} fog={false} color={ZONE_SAFE} transparent opacity={0.24}
           side={THREE.DoubleSide} depthWrite={false}
         />
       </mesh>
@@ -2472,7 +2455,7 @@ export function ZoneWall({ engine }: { engine: GameEngine }) {
       <mesh ref={ring} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.22, 0]}>
         <ringGeometry args={[0.985, 1, 96]} />
         <meshBasicMaterial
-          ref={ringMat} color={ZONE_SAFE} transparent opacity={0.7}
+          ref={ringMat} fog={false} color={ZONE_SAFE} transparent opacity={0.7}
           side={THREE.DoubleSide} depthWrite={false}
         />
       </mesh>
@@ -2482,7 +2465,7 @@ export function ZoneWall({ engine }: { engine: GameEngine }) {
       <mesh ref={dawnRing} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.3, 0]} visible={false}>
         <ringGeometry args={[0.94, 1, 96]} />
         <meshBasicMaterial
-          ref={dawnMat} color={ZONE_DAWN} transparent opacity={0.6}
+          ref={dawnMat} fog={false} color={ZONE_DAWN} transparent opacity={0.6}
           side={THREE.DoubleSide} depthWrite={false}
         />
       </mesh>
@@ -2490,10 +2473,135 @@ export function ZoneWall({ engine }: { engine: GameEngine }) {
       <mesh ref={top} rotation={[-Math.PI / 2, 0, 0]} position={[0, ZONE_WALL_H, 0]}>
         <ringGeometry args={[0.988, 1, 96]} />
         <meshBasicMaterial
-          ref={topMat} color={ZONE_SAFE} transparent opacity={0.6}
+          ref={topMat} fog={false} color={ZONE_SAFE} transparent opacity={0.6}
           side={THREE.DoubleSide} depthWrite={false}
         />
       </mesh>
     </group>
   );
+}
+
+/* ---------------- 🪂 ram-air parafoil ---------------- */
+const CHUTE_SPAN = 7.6, CHUTE_CHORD = 2.9, CHUTE_THICK = 0.46, CHUTE_CELLS = 9, CHUTE_ARC = 0.55;
+const CHUTE_H = 6.3; // canopy underside height above the feet
+function makeParafoil(): THREE.Group {
+  const grp = new THREE.Group();
+  const R = CHUTE_SPAN / 2 / Math.sin(CHUTE_ARC);
+  // u ∈ [-1, 1] across the span → point on the arched span + its outward normal
+  const arc = (u: number) => {
+    const th = u * CHUTE_ARC;
+    return { x: R * Math.sin(th), y: CHUTE_H + R * Math.cos(th) - R, nx: Math.sin(th), ny: Math.cos(th) };
+  };
+  // airfoil: thickest near 30 % chord, thin trailing edge
+  const upper = (k: number) => CHUTE_THICK * (1.62 * Math.sqrt(Math.max(0, k)) * (1 - k) + 0.08 * (1 - k));
+  const lower = (k: number) => -CHUTE_THICK * 0.12 * Math.sin(Math.PI * k);
+  const CH = 10;
+  const teal = new THREE.Color("#0fb5a6"), white = new THREE.Color("#eef3f8"), orange = new THREE.Color("#f97316"), navy = new THREE.Color("#1e293b");
+  const pos: number[] = [], col: number[] = [];
+  const quad = (a: number[], b: number[], c: number[], d: number[], cl: THREE.Color) => {
+    pos.push(...a, ...b, ...c, ...a, ...c, ...d);
+    for (let i = 0; i < 6; i++) col.push(cl.r, cl.g, cl.b);
+  };
+  const P = (u: number, k: number, top: boolean, inset = 0, bulge = 1) => {
+    const A = arc(u);
+    const h = (top ? upper(k) : lower(k)) * (top ? bulge : 1);
+    const zz = -CHUTE_CHORD / 2 + k * CHUTE_CHORD; // −z = leading edge (the nose)
+    return [A.x + A.nx * h * (1 - inset), A.y + A.ny * h * (1 - inset), zz];
+  };
+  for (let c = 0; c < CHUTE_CELLS; c++) {
+    const u0 = -1 + (2 * c) / CHUTE_CELLS, u1 = -1 + (2 * (c + 1)) / CHUTE_CELLS;
+    const mid = c === Math.floor(CHUTE_CELLS / 2);
+    const topC = mid ? orange : c % 2 ? white : teal;
+    const botC = topC.clone().multiplyScalar(0.62);
+    // pressurised fabric bulges between its ribs
+    const bulge = (u: number) => 1 + 0.22 * Math.sin(Math.PI * (u - u0) / (u1 - u0));
+    const SUB = 3;
+    for (let sI = 0; sI < SUB; sI++) {
+      const ua = u0 + ((u1 - u0) * sI) / SUB, ub = u0 + ((u1 - u0) * (sI + 1)) / SUB;
+      for (let k = 0; k < CH; k++) {
+        const ka = k / CH, kb = (k + 1) / CH;
+        quad(P(ua, ka, true, 0, bulge(ua)), P(ub, ka, true, 0, bulge(ub)), P(ub, kb, true, 0, bulge(ub)), P(ua, kb, true, 0, bulge(ua)), topC);
+        quad(P(ua, ka, false), P(ua, kb, false), P(ub, kb, false), P(ub, ka, false), botC);
+      }
+    }
+    // the open cell mouth at the nose — dark inside, ram air rushes in here
+    quad(P(u0, 0.02, false), P(u1, 0.02, false), P(u1, 0.02, true, 0.15), P(u0, 0.02, true, 0.15), navy);
+    // rib walls between cells (they read through the mouths)
+    const rib = botC.clone().multiplyScalar(0.85);
+    for (const u of [u0, u1]) for (let k = 0; k < CH; k++) {
+      const ka = k / CH, kb = (k + 1) / CH;
+      quad(P(u, ka, false), P(u, ka, true), P(u, kb, true), P(u, kb, false), rib);
+    }
+  }
+  // tip stabilizers — triangular side panels hanging below each wingtip
+  for (const u of [-1, 1]) {
+    const a = P(u, 0.15, false), b = P(u, 0.85, false);
+    const A = arc(u);
+    const tip = [A.x - A.nx * 0.9, A.y - A.ny * 0.9, 0.1];
+    pos.push(...a, ...b, ...tip);
+    for (let i = 0; i < 3; i++) col.push(teal.r * 0.8, teal.g * 0.8, teal.b * 0.8);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3));
+  g.setAttribute("color", new THREE.Float32BufferAttribute(col, 3));
+  g.computeVertexNormals();
+  grp.add(new THREE.Mesh(g, new THREE.MeshLambertMaterial({ vertexColors: true, side: THREE.DoubleSide })));
+  // suspension lines: A-D rows on every rib cascade to the shoulder risers; the
+  // slider gathers them part-way down; brake lines run to the hands
+  const riserL = new THREE.Vector3(-0.26, 2.0, 0.02), riserR = new THREE.Vector3(0.26, 2.0, 0.02);
+  const SLIDER = 0.62;
+  const line: number[] = [];
+  const seg = (a: THREE.Vector3, b: THREE.Vector3) => line.push(a.x, a.y, a.z, b.x, b.y, b.z);
+  for (let r = 0; r <= CHUTE_CELLS; r++) {
+    const u = -1 + (2 * r) / CHUTE_CELLS;
+    const riser = u < 0 ? riserL : u > 0 ? riserR : (r % 2 ? riserR : riserL);
+    for (const k of [0.08, 0.35, 0.62, 0.88]) {
+      const q = P(u, k, false);
+      const top = new THREE.Vector3(q[0], q[1], q[2]);
+      const midP = top.clone().lerp(riser, SLIDER).add(new THREE.Vector3(0, 0, (k - 0.5) * 0.25));
+      seg(top, midP); seg(midP, riser);
+    }
+  }
+  const handL = new THREE.Vector3(-0.42, 1.35, 0.1), handR = new THREE.Vector3(0.42, 1.35, 0.1);
+  for (const u of [-1, -0.7, -0.4, 0.4, 0.7, 1]) {
+    const q = P(u, 1, false);
+    const top = new THREE.Vector3(q[0], q[1], q[2]);
+    const hand = u < 0 ? handL : handR;
+    const midP = top.clone().lerp(hand, 0.55);
+    seg(top, midP); seg(midP, hand);
+  }
+  seg(new THREE.Vector3(-0.2, 1.55, 0), riserL); seg(new THREE.Vector3(0.2, 1.55, 0), riserR); // webbing risers
+  const lg = new THREE.BufferGeometry();
+  lg.setAttribute("position", new THREE.Float32BufferAttribute(line, 3));
+  grp.add(new THREE.LineSegments(lg, new THREE.LineBasicMaterial({ color: "#d4dbe3", transparent: true, opacity: 0.75 })));
+  const sl = new THREE.Mesh(new THREE.PlaneGeometry(0.62, 0.5), new THREE.MeshLambertMaterial({ color: "#64748b", side: THREE.DoubleSide, transparent: true, opacity: 0.85 }));
+  sl.rotation.x = -Math.PI / 2;
+  sl.position.set(0, CHUTE_H + (2.0 - CHUTE_H) * SLIDER, 0);
+  grp.add(sl);
+  grp.visible = false;
+  grp.userData = { openT: 0, yaw: 0, roll: 0, lastFace: 0 };
+  return grp;
+}
+
+/** per-frame canopy flight: inflate on deploy, face the glide, bank into turns */
+function poseParafoil(grp: THREE.Group, on: boolean, x: number, y: number, z: number, face: number, t: number, dt: number) {
+  const ud = grp.userData as { openT: number; yaw: number; roll: number; lastFace: number };
+  if (!on) { if (grp.visible) { grp.visible = false; ud.openT = 0; } return; }
+  if (!grp.visible) { grp.visible = true; ud.yaw = face; ud.lastFace = face; ud.roll = 0; }
+  ud.openT += dt;
+  // ⚡ the opening: snivel → SNAP → settle (easeOutBack overshoot on the span)
+  const k = Math.min(1, ud.openT / 0.85);
+  const back = 1 + 2.2 * Math.pow(k - 1, 3) + 1.2 * Math.pow(k - 1, 2);
+  const spanS = 0.18 + 0.82 * back, chordS = 0.45 + 0.55 * Math.min(1, k * 1.4);
+  // heading follows the glide (shortest way round); turn rate → bank angle
+  let dYaw = face - ud.yaw; dYaw = Math.atan2(Math.sin(dYaw), Math.cos(dYaw));
+  ud.yaw += dYaw * Math.min(1, dt * 3.2);
+  let turn = face - ud.lastFace; turn = Math.atan2(Math.sin(turn), Math.cos(turn));
+  ud.lastFace = face;
+  const rate = dt > 0 ? turn / dt : 0;
+  ud.roll += (THREE.MathUtils.clamp(-rate * 0.22, -0.42, 0.42) - ud.roll) * Math.min(1, dt * 2.5);
+  grp.position.set(x, y, z);
+  // model nose is −z; the body's facing is +z → turn the canopy 180° to fly forward
+  grp.rotation.set(-0.07 + Math.sin(t * 1.25) * 0.025, ud.yaw + Math.PI, ud.roll + Math.sin(t * 0.9) * 0.03, "YXZ");
+  grp.scale.set(spanS, 0.96 + 0.04 * Math.sin(t * 2.1), chordS);
 }

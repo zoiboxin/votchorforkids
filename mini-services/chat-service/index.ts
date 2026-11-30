@@ -424,10 +424,12 @@ io.on("connection", (socket) => {
 
   socket.on("chat:send", (raw: unknown) => {
     const body = (raw ?? {}) as { name?: unknown; msg?: unknown };
-    const name =
+    let name =
       typeof body.name === "string" && body.name.trim()
         ? body.name.trim().slice(0, MAX_NAME)
         : "Guest";
+    // 🛡 the official announcer's name is reserved — players can't pose as NightLine
+    if (/^night\s*line$/i.test(name)) name = "Guest";
     const msg = typeof body.msg === "string" ? body.msg.trim().slice(0, MAX_MSG) : "";
     if (!msg) return;
 

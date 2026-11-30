@@ -1,10 +1,22 @@
-/** Lightweight WebAudio SFX — all synthesized, zero assets, zero latency. */
+/** Lightweight WebAudio SFX — all synthesized, zero assets, zero latency.
+ *
+ *  Loading model (why nothing is fetched): every sound is generated on the fly,
+ *  so "loading" is just getting the AudioContext running. Browsers keep it
+ *  suspended until a user gesture, so the module installs ONE set of gesture
+ *  listeners (pointer / key / touch) that unlock + resume it — on every page
+ *  (lobby, landing, match), not only the landing screen. A shared noise buffer
+ *  is built once, a compressor protects against clipping when many sounds
+ *  stack, and a voice cap keeps a crowd of zombies from choking the mixer. */
 
 let ctx: AudioContext | null = null;
 let master: GainNode | null = null;
+let noiseBuf: AudioBuffer | null = null;
 let muted = false;
 let sfxVol = 0.8;   // 0..1 user setting (SFX)
 let musicVol = 0.7; // 0..1 user setting (music)
+const MASTER_GAIN = 0.32;
+const MAX_VOICES = 36;
+let voices = 0;
 
 function ac(): AudioContext | null {
   if (typeof window === "undefined") return null;
@@ -12,17 +24,43 @@ function ac(): AudioContext | null {
     try {
       ctx = new (window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext)();
       master = ctx.createGain();
-      master.gain.value = 0.32;
-      master.connect(ctx.destination);
+      master.gain.value = muted ? 0 : MASTER_GAIN;
+      // soft limiter — stacked hits (claws + zombies + engine) never clip
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -14; comp.knee.value = 18; comp.ratio.value = 6;
+      comp.attack.value = 0.004; comp.release.value = 0.2;
+      master.connect(comp).connect(ctx.destination);
+      // one shared 4 s white-noise buffer (was: a fresh buffer allocated per hit)
+      noiseBuf = ctx.createBuffer(1, ctx.sampleRate * 4, ctx.sampleRate);
+      const d = noiseBuf.getChannelData(0);
+      for (let i = 0; i < d.length; i++) d[i] = Math.random() * 2 - 1;
     } catch { return null; }
   }
-  if (ctx.state === "suspended") void ctx.resume();
+  if (ctx.state === "suspended") void ctx.resume().catch(() => {});
   return ctx;
+}
+
+/** Unlock/resume the context — safe to call any time, from any gesture. */
+export function unlockAudio() { void ac(); }
+export const primeAudio = unlockAudio;
+
+if (typeof window !== "undefined") {
+  const gestures = ["pointerdown", "keydown", "touchstart", "mousedown"] as const;
+  const onGesture = () => {
+    const c = ac();
+    // keep listening until the context is really running (some browsers need >1 gesture)
+    if (c && c.state === "running") gestures.forEach((g) => window.removeEventListener(g, onGesture, true));
+  };
+  gestures.forEach((g) => window.addEventListener(g, onGesture, { capture: true, passive: true }));
+  // tab switched away and back / phone call ended → the browser may re-suspend us
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden && ctx && ctx.state !== "running") void ctx.resume().catch(() => {});
+  });
 }
 
 export function setMuted(m: boolean) {
   muted = m;
-  if (master) master.gain.value = m ? 0 : 0.32;
+  if (master) master.gain.value = m ? 0 : MASTER_GAIN;
 }
 export const isMuted = () => muted;
 /** Apply the two user volume sliders (0..1 each). */
@@ -30,62 +68,372 @@ export function setVolumes(sfx01: number, music01: number) {
   sfxVol = Math.max(0, Math.min(1, sfx01));
   musicVol = Math.max(0, Math.min(1, music01));
 }
-export const primeAudio = () => void ac();
 
-function tone(freq: number, dur: number, type: OscillatorType, vol = 0.5, slideTo?: number, delay = 0, isMusic = false) {
+interface VoiceOpts {
+  delay?: number; isMusic?: boolean;
+  attack?: number;               // seconds (default 12 ms; pads use longer)
+  lp?: number;                   // low-pass cutoff — softens harsh saw/square timbres
+}
+
+function voice(freq: number, dur: number, type: OscillatorType, vol: number, slideTo: number | undefined, o: VoiceOpts) {
   const c = ac();
-  if (!c || !master || muted) return;
+  if (!c || !master || muted || voices >= MAX_VOICES) return;
+  const isMusic = !!o.isMusic;
   // 🎲 SFX variation (audio-design: kill the "machine gun" repeat) — every sound
   // EFFECT is detuned ±3% per hit so rapid-fire repeats (claws, zombies, pickups)
   // never buzz identically. Music tones stay pinned to their pitch grid.
   const det = isMusic ? 1 : 1 + (Math.random() - 0.5) * 0.06;
-  const f = freq * det;
   const v = vol * (isMusic ? musicVol : sfxVol) * 2.2; // scale 0..1 sliders into tone range
   if (v <= 0.001) return;
-  const t0 = c.currentTime + delay;
-  const o = c.createOscillator(), g = c.createGain();
-  o.type = type;
-  o.frequency.setValueAtTime(f, t0);
-  if (slideTo) o.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo * det), t0 + dur);
+  const t0 = c.currentTime + (o.delay ?? 0);
+  const osc = c.createOscillator(), g = c.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq * det, t0);
+  if (slideTo) osc.frequency.exponentialRampToValueAtTime(Math.max(30, slideTo * det), t0 + dur);
+  const atk = Math.min(o.attack ?? 0.012, dur * 0.6);
   g.gain.setValueAtTime(0, t0);
-  g.gain.linearRampToValueAtTime(v, t0 + 0.012);
+  g.gain.linearRampToValueAtTime(v, t0 + atk);
   g.gain.exponentialRampToValueAtTime(0.001, t0 + dur);
-  o.connect(g).connect(master);
-  o.start(t0);
-  o.stop(t0 + dur + 0.05);
+  let out: AudioNode = osc;
+  if (o.lp) {
+    const f = c.createBiquadFilter(); f.type = "lowpass"; f.frequency.value = o.lp;
+    osc.connect(f); out = f;
+  }
+  out.connect(g).connect(master);
+  voices++;
+  osc.onended = () => { voices--; };
+  osc.start(t0);
+  osc.stop(t0 + dur + 0.05);
 }
 
-function noise(dur: number, vol = 0.25, hp = 400, delay = 0, isMusic = false) {
+function tone(freq: number, dur: number, type: OscillatorType, vol = 0.5, slideTo?: number, delay = 0, isMusic = false) {
+  voice(freq, dur, type, vol, slideTo, { delay, isMusic });
+}
+
+type NoiseKind = "highpass" | "lowpass" | "bandpass";
+/** Filtered noise burst. `hp` is the cutoff/centre in Hz; `kind` picks the filter
+ *  (default high-pass — the old behaviour); `q` sharpens band-passes. */
+function noise(dur: number, vol = 0.25, hp = 400, delay = 0, isMusic = false, kind: NoiseKind = "highpass", q = 0.7, slideTo?: number) {
   const c = ac();
-  if (!c || !master || muted) return;
+  if (!c || !master || !noiseBuf || muted || voices >= MAX_VOICES) return;
   const v = vol * (isMusic ? musicVol : sfxVol) * 2.2;
   if (v <= 0.001) return;
   const t0 = c.currentTime + delay;
-  const len = Math.floor(c.sampleRate * dur);
-  const buf = c.createBuffer(1, len, c.sampleRate);
-  const d = buf.getChannelData(0);
-  for (let i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len);
   const src = c.createBufferSource();
-  src.buffer = buf;
+  src.buffer = noiseBuf;
   const f = c.createBiquadFilter();
-  f.type = "highpass"; f.frequency.value = hp;
+  f.type = kind; f.Q.value = q;
+  f.frequency.setValueAtTime(hp, t0);
+  if (slideTo) f.frequency.exponentialRampToValueAtTime(Math.max(40, slideTo), t0 + dur);
   const g = c.createGain();
-  g.gain.value = v;
+  g.gain.setValueAtTime(v, t0);
+  g.gain.exponentialRampToValueAtTime(0.001, t0 + dur); // smooth decay (the old linear fade clicked)
   src.connect(f).connect(g).connect(master);
-  src.start(t0);
+  voices++;
+  src.onended = () => { voices--; };
+  src.start(t0, Math.random() * 2, dur + 0.02);
+}
+
+/* ------- continuous loops (car engine, aircraft) -------
+ * A loop is owned by the caller's per-frame setter. If the setter stops being
+ * called (paused, match over, left the car) the loop fades out by itself. */
+interface Loop {
+  nodes: AudioScheduledSourceNode[]; gain: GainNode; last: number;
+  set: (a: number, b: number) => void;
+}
+const loops: Record<string, Loop | undefined> = {};
+let loopTimer: ReturnType<typeof setInterval> | null = null;
+
+function loopWatchdog() {
+  const now = performance.now();
+  for (const k of Object.keys(loops)) {
+    const l = loops[k];
+    if (!l) continue;
+    if (now - l.last > 350 || muted || document.hidden) {
+      const c = ctx;
+      if (c) l.gain.gain.setTargetAtTime(0, c.currentTime, 0.08);
+      if (now - l.last > 1500 || (c && l.gain.gain.value < 0.0005 && now - l.last > 600)) {
+        l.nodes.forEach((n) => { try { n.stop(); } catch { /* already stopped */ } });
+        delete loops[k];
+      }
+    }
+  }
+  if (Object.keys(loops).length === 0 && loopTimer) { clearInterval(loopTimer); loopTimer = null; }
+}
+
+function getLoop(key: string, build: (c: AudioContext, out: GainNode) => { nodes: AudioScheduledSourceNode[]; set: (a: number, b: number) => void }): Loop | null {
+  const c = ac();
+  if (!c || !master || muted) return null;
+  let l = loops[key];
+  if (!l) {
+    const gain = c.createGain();
+    gain.gain.value = 0;
+    gain.connect(master);
+    const b = build(c, gain);
+    l = { nodes: b.nodes, gain, last: performance.now(), set: b.set };
+    loops[key] = l;
+    if (!loopTimer) loopTimer = setInterval(loopWatchdog, 200);
+  }
+  l.last = performance.now();
+  return l;
+}
+
+function loopGain(l: Loop, level: number) {
+  if (!ctx) return;
+  l.gain.gain.setTargetAtTime(Math.max(0, level) * sfxVol * 2.2, ctx.currentTime, 0.06);
+}
+
+/** 🚗 Drive the car-engine loop. Call every frame while behind the wheel.
+ *  speed01 0..1 (of top speed), throttle 0..1 (pedal). Pitch rises with revs and
+ *  falls with a throttle lift; a low rumble + intake hiss sit underneath. */
+export function setEngineLoop(speed01: number, throttle01: number) {
+  const l = getLoop("car", (c, out) => {
+    const a = c.createOscillator(); a.type = "sawtooth";
+    const b = c.createOscillator(); b.type = "square";
+    const lp = c.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 500; lp.Q.value = 1.2;
+    const n = c.createBufferSource(); n.buffer = noiseBuf; n.loop = true;
+    const nf = c.createBiquadFilter(); nf.type = "bandpass"; nf.frequency.value = 700; nf.Q.value = 0.8;
+    const ng = c.createGain(); ng.gain.value = 0.0;
+    const mix = c.createGain(); mix.gain.value = 0.5;
+    a.connect(mix); b.connect(mix); mix.connect(lp).connect(out);
+    n.connect(nf).connect(ng).connect(out);
+    a.start(); b.start(); n.start();
+    return {
+      nodes: [a, b, n],
+      set: (rpm, thr) => {
+        const t = c.currentTime;
+        const f0 = 38 + rpm * 118;                       // idle 38 Hz → ~156 Hz flat-out
+        a.frequency.setTargetAtTime(f0, t, 0.05);
+        b.frequency.setTargetAtTime(f0 * 0.5, t, 0.05);  // sub-octave for body
+        lp.frequency.setTargetAtTime(380 + rpm * 900 + thr * 700, t, 0.06);
+        nf.frequency.setTargetAtTime(500 + rpm * 1800, t, 0.08);
+        ng.gain.setTargetAtTime(0.012 + rpm * 0.05 + thr * 0.03, t, 0.08);
+      },
+    };
+  });
+  if (!l) return;
+  const rpm = Math.max(0, Math.min(1, speed01));
+  const thr = Math.max(0, Math.min(1, throttle01));
+  l.set(rpm, thr);
+  loopGain(l, 0.1 + thr * 0.05 + rpm * 0.05);
+}
+
+/** Noise-bed loop factory: band-passed noise (+ optional fabric flutter AM). */
+function noiseLoop(key: string, centre: number, q: number, flutterHz: number) {
+  return getLoop(key, (c, out) => {
+    const n = c.createBufferSource(); n.buffer = noiseBuf; n.loop = true;
+    const bp = c.createBiquadFilter(); bp.type = "bandpass"; bp.frequency.value = centre; bp.Q.value = q;
+    const lp = c.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = centre * 3;
+    const body = c.createGain(); body.gain.value = 0.8;
+    const am = c.createOscillator(); am.frequency.value = flutterHz;
+    const amg = c.createGain(); amg.gain.value = flutterHz > 0 ? 0.3 : 0;
+    am.connect(amg).connect(body.gain);
+    n.connect(bp).connect(lp).connect(body).connect(out);
+    n.start(); am.start();
+    return {
+      nodes: [n, am],
+      set: (a, b) => {
+        const t = c.currentTime;
+        bp.frequency.setTargetAtTime(centre * (0.7 + a * 0.9), t, 0.12);
+        lp.frequency.setTargetAtTime(centre * (1.6 + a * 3), t, 0.12);
+        am.frequency.setTargetAtTime(flutterHz * (0.7 + a * 0.8 + b * 0.3), t, 0.2);
+      },
+    };
+  });
+}
+
+/** ✈🪂 THE DROP soundscape — call every frame during deployment.
+ *  ship: inside the hold — four droning turboprops (beating low saws + blade
+ *  flutter) and the airframe's wind roar. fall: the freefall slipstream rises
+ *  with speed (speed01 = |vy| / terminal) and the suit flaps. chute: a softer
+ *  breeze with the canopy luffing overhead. null: everything fades out. */
+export function setDropAudio(phase: "ship" | "fall" | "chute" | null, speed01 = 0) {
+  if (phase === "ship") {
+    const l = getLoop("cabin", (c, out) => {
+      const o1 = c.createOscillator(); o1.type = "sawtooth"; o1.frequency.value = 52;
+      const o2 = c.createOscillator(); o2.type = "sawtooth"; o2.frequency.value = 54.5;  // beating engine pair
+      const o3 = c.createOscillator(); o3.type = "triangle"; o3.frequency.value = 104;
+      const am = c.createOscillator(); am.frequency.value = 31;                          // blade-pass throb
+      const amg = c.createGain(); amg.gain.value = 0.22;
+      const body = c.createGain(); body.gain.value = 0.55;
+      am.connect(amg).connect(body.gain);
+      const lp = c.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 340; lp.Q.value = 0.9;
+      const n = c.createBufferSource(); n.buffer = noiseBuf; n.loop = true;
+      const nf = c.createBiquadFilter(); nf.type = "lowpass"; nf.frequency.value = 520;
+      const ng = c.createGain(); ng.gain.value = 0.32;
+      o1.connect(body); o2.connect(body); o3.connect(body); body.connect(lp).connect(out);
+      n.connect(nf).connect(ng).connect(out);
+      [o1, o2, o3, am, n].forEach((x) => x.start());
+      return { nodes: [o1, o2, o3, am, n], set: () => {} };
+    });
+    if (l) loopGain(l, 0.2);
+    return;
+  }
+  if (phase === "fall") {
+    const l = noiseLoop("wind", 650, 0.6, 14);
+    if (l) { l.set(speed01, 0); loopGain(l, 0.08 + speed01 * 0.24); }
+    return;
+  }
+  if (phase === "chute") {
+    const l = noiseLoop("wind", 650, 0.6, 14);
+    if (l) { l.set(0.15, 0); loopGain(l, 0.06); }
+    const f = noiseLoop("canopy", 260, 1.4, 4.5);  // slow canopy luffing
+    if (f) { f.set(0.3, 0); loopGain(f, 0.07); }
+  }
+  // null → the loops simply stop being fed and the watchdog fades them out
+}
+
+/** ✈ Aircraft overhead loop. proximity01 = 0 (far / none) … 1 (right above you). */
+export function setPlaneLoop(proximity01: number, prop = true) {
+  const p = Math.max(0, Math.min(1, proximity01));
+  if (p <= 0.01 && !loops["plane"]) return;
+  const l = getLoop("plane", (c, out) => {
+    const o1 = c.createOscillator(); o1.type = "sawtooth"; o1.frequency.value = prop ? 86 : 70;
+    const o2 = c.createOscillator(); o2.type = "sawtooth"; o2.frequency.value = prop ? 91 : 74; // beating pair = prop drone
+    const am = c.createOscillator(); am.frequency.value = prop ? 24 : 9;                       // blade-pass flutter
+    const amg = c.createGain(); amg.gain.value = 0.25;
+    const body = c.createGain(); body.gain.value = 0.5;
+    am.connect(amg).connect(body.gain);
+    const lp = c.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 420;
+    const n = c.createBufferSource(); n.buffer = noiseBuf; n.loop = true;
+    const nf = c.createBiquadFilter(); nf.type = "bandpass"; nf.frequency.value = 600; nf.Q.value = 0.5;
+    const ng = c.createGain(); ng.gain.value = 0.05;
+    o1.connect(body); o2.connect(body); body.connect(lp).connect(out);
+    n.connect(nf).connect(ng).connect(out);
+    o1.start(); o2.start(); am.start(); n.start();
+    return {
+      nodes: [o1, o2, am, n],
+      set: (prox) => { lp.frequency.setTargetAtTime(260 + prox * 700, c.currentTime, 0.2); nf.frequency.setTargetAtTime(400 + prox * 900, c.currentTime, 0.2); },
+    };
+  });
+  if (!l) return;
+  l.set(p, 0);
+  loopGain(l, p * p * 0.22); // quadratic: distant planes are a murmur, overhead is a roar
 }
 
 export const sfx = {
   pickup: () => { tone(660, 0.09, "triangle", 0.4); tone(880, 0.12, "triangle", 0.35, undefined, 0.06); },
-  eat: () => { tone(520, 0.08, "square", 0.22); tone(392, 0.1, "square", 0.2, undefined, 0.07); },
+  // 🍎 crunchy bite + two chews (fruit / snacks)
+  eat: () => {
+    noise(0.05, 0.3, 2200, 0, false, "bandpass", 1.2); tone(210, 0.05, "square", 0.16, 120);
+    noise(0.04, 0.2, 1500, 0.11, false, "bandpass", 1.2); noise(0.04, 0.18, 1300, 0.19, false, "bandpass", 1.2);
+    tone(330, 0.07, "triangle", 0.12, 260, 0.1);
+  },
+  // 🥤 three glugs — a bubbling low "glug-glug-glug" then a refreshed "ahh"
+  drink: () => {
+    [0, 0.13, 0.27].forEach((d, i) => { tone(250 + i * 30, 0.1, "sine", 0.26, 520 + i * 40, d); noise(0.08, 0.07, 1800, d, false, "bandpass", 2); });
+    tone(520, 0.3, "sine", 0.1, 400, 0.45);
+  },
+  // 💊 first-aid / medicine — soft rising sparkle with a warm base
+  heal: () => { [523, 659, 784].forEach((f, i) => tone(f, 0.22, "sine", 0.26, f * 1.01, i * 0.07)); tone(262, 0.4, "triangle", 0.14, undefined, 0); },
+  // 🪙 cash / loot — two bright metallic pings
+  coin: () => { tone(1568, 0.07, "square", 0.14); tone(2093, 0.28, "sine", 0.3, 2080, 0.06); noise(0.04, 0.08, 6000, 0.06); },
+  // 🧰 tool / weapon grabbed — hollow wooden clack + metal rattle
+  grab: () => { tone(160, 0.07, "triangle", 0.34, 110); noise(0.07, 0.2, 1800, 0.02, false, "bandpass", 2); tone(740, 0.1, "triangle", 0.14, undefined, 0.07); },
+  // 🏆 gem/power stored — rising whoosh + sparkle (kept after the old arpeggio)
+  powerUp: () => { noise(0.35, 0.12, 400, 0, false, "bandpass", 1, 3200); [784, 1175, 1568, 2349].forEach((f, i) => tone(f, 0.18, "triangle", 0.26, undefined, 0.12 + i * 0.05)); },
+  // ⚡ Sonic Dash — fast zip up
+  zip: () => { tone(300, 0.25, "sawtooth", 0.2, 1800); noise(0.22, 0.14, 800, 0, false, "bandpass", 1.5, 4000); },
+  // 🦘 kangaroo spring — cartoon boing
+  boing: () => { tone(180, 0.35, "sine", 0.36, 620); tone(360, 0.3, "triangle", 0.12, 940, 0.02); },
+  // 🧲 magnet on — low hum swelling upward
+  magnet: () => { tone(110, 0.5, "sawtooth", 0.18, 330, 0, false); tone(220, 0.45, "sine", 0.18, 660, 0.05); },
+  /* 🏃 footsteps by SURFACE. Walking = a slower heel-then-toe roll, softer;
+   * running = one quick, harder strike with more high end.
+   *  • snow  — compressed crystals: a granular "crunch" (6-9 micro-bursts of
+   *            band-passed noise spread over the footfall) over a dull thud
+   *  • ice   — a hard, glassy "tock" with a brief scrape (the sole skids a hair)
+   *  • slush — a ploughed, wet road: a low squelchy smear + tiny wet ticks
+   *  • dirt  — grass / earth scuff · hard — pavement / stone tick */
+  step: (run = false, surface: "snow" | "ice" | "slush" | "dirt" | "hard" = "dirt") => {
+    const v = run ? 1 : 0.72;
+    if (surface === "snow") {
+      tone(run ? 88 : 72, run ? 0.07 : 0.09, "sine", 0.17 * v, 50);              // body weight landing
+      const grains = run ? 6 : 9, span = run ? 0.07 : 0.15;
+      for (let i = 0; i < grains; i++) {
+        const t = (i / grains) * span + Math.random() * 0.012;
+        const f = 1300 + Math.random() * 1500 + (run ? 500 : 0);
+        noise(0.012 + Math.random() * 0.016, (0.05 + Math.random() * 0.07) * v, f, t, false, "bandpass", 2.2);
+      }
+      noise(span + 0.05, 0.035 * v, 3400, 0.01, false, "highpass");              // the airy crystal hiss
+      return;
+    }
+    if (surface === "ice") {
+      tone(1650 + Math.random() * 500, 0.018, "triangle", 0.1 * v, 900);          // glassy click
+      noise(0.02, 0.12 * v, 3600, 0, false, "highpass");
+      tone(105, 0.05, "sine", 0.12 * v, 70);                                      // hollow knock of the sheet
+      noise(run ? 0.14 : 0.09, 0.035 * v, 2600, 0.02, false, "bandpass", 5, run ? 1500 : 1900); // sole skid
+      return;
+    }
+    if (surface === "slush") {
+      noise(run ? 0.08 : 0.11, 0.13 * v, 750, 0, false, "lowpass", 1.4, 380);    // wet smear
+      tone(85, 0.06, "sine", 0.12 * v, 55);
+      for (let i = 0; i < 3; i++) tone(900 + Math.random() * 700, 0.015, "sine", 0.035 * v, 500, 0.03 + i * 0.025);
+      return;
+    }
+    tone(run ? 95 : 80, 0.07, "sine", 0.18 * v, 55);
+    if (surface === "dirt") noise(0.07, 0.07 * v, 900, 0, false, "bandpass", 0.9);
+    else { noise(0.04, 0.09 * v, 2400, 0, false, "bandpass", 1.5); tone(240, 0.03, "square", 0.05 * v, 150); }
+  },
+  // 🚪 dropship ramp — the door opens and the slipstream punches in
+  jumpOut: () => {
+    noise(0.9, 0.3, 300, 0, false, "bandpass", 0.7, 2600);
+    noise(0.5, 0.12, 4000, 0.05, false, "highpass");
+    tone(120, 0.35, "sawtooth", 0.1, 60);
+  },
+  // 🧱 the wall on the move — a deep grinding rumble with a glassy shimmer on
+  // top; `near` 0..1 = how close the sweeping wall is to you
+  wallMove: (near = 1) => {
+    const v = 0.4 + 0.6 * near;
+    tone(46, 1.6, "sawtooth", 0.16 * v, 38, 0, false);
+    tone(69, 1.4, "sine", 0.12 * v, 55, 0.1);
+    noise(1.5, 0.08 * v, 160, 0, false, "lowpass", 0.8);
+    [1568, 2093, 2637].forEach((f, i) => tone(f, 0.9, "sine", 0.025 * v, f * 0.97, 0.2 + i * 0.12));
+  },
+  // 🪂 canopy snaps open: a fabric CRACK, the harness jolt, then the panels luffing
+  chute: () => {
+    noise(0.05, 0.4, 1200, 0, false, "bandpass", 0.8);
+    tone(70, 0.28, "sine", 0.4, 42, 0.02);
+    for (let i = 0; i < 5; i++) noise(0.05, 0.12 * (1 - i / 6), 500 + i * 60, 0.09 + i * 0.07, false, "bandpass", 1.6);
+  },
+  // 😮💨 pant — fast breath when stamina is gone
+  pant: () => { noise(0.22, 0.07, 1400, 0, false, "bandpass", 0.8, 700); noise(0.2, 0.06, 1200, 0.3, false, "bandpass", 0.8, 600); },
+  // 🥊 punch / body blow — fleshy thud
+  punch: () => { tone(130, 0.1, "sine", 0.4, 60); noise(0.07, 0.2, 500, 0, false, "lowpass", 0.7); },
+  // 😣 player takes damage
+  hurt: () => { tone(330, 0.16, "sawtooth", 0.24, 170, 0, false); tone(200, 0.2, "square", 0.12, 110, 0.05); noise(0.1, 0.14, 700); },
+  // 🛞 tyre skid
+  skid: () => noise(0.35, 0.1, 2400, 0, false, "bandpass", 3, 1800),
+  // 💥 heavy car smash
+  crash: () => { tone(90, 0.4, "sawtooth", 0.4, 40); noise(0.4, 0.3, 300); noise(0.2, 0.14, 4000, 0.02); tone(1500, 0.15, "square", 0.06, 500, 0.05); },
+  // 🎬 UI: soft hover tick for menu cards
+  hover: () => tone(1100, 0.03, "sine", 0.07),
+  // 🟢 UI: confirm / purchase / claim — warm two-note
+  confirm: () => { tone(660, 0.09, "triangle", 0.3); tone(990, 0.16, "triangle", 0.3, undefined, 0.07); },
+  // 🔴 UI: error / not allowed
+  deny: () => { tone(220, 0.12, "square", 0.22, 160); tone(165, 0.16, "square", 0.2, 120, 0.1); },
+
   deliver: () => [523, 659, 784, 1047].forEach((f, i) => tone(f, 0.16, "triangle", 0.4, undefined, i * 0.07)),
-  jump: () => tone(300, 0.18, "sine", 0.3, 620),
+  jump: () => { tone(300, 0.18, "sine", 0.3, 620); noise(0.05, 0.06, 1500); },
   jump2: () => { tone(430, 0.16, "sine", 0.3, 900); tone(620, 0.1, "triangle", 0.18, 980, 0.05); }, // double-jump whoosh
-  land: () => noise(0.08, 0.14, 900),
+  land: () => { noise(0.09, 0.16, 700, 0, false, "bandpass", 0.8); tone(70, 0.1, "sine", 0.22, 45); },
+  /** 🥾💥 hard touchdown — k 0..1 scales the thud, gravel crunch and body-slam */
+  landHard: (k = 0.5) => {
+    tone(62, 0.18 + 0.2 * k, "sine", 0.35 + 0.35 * k, 32);
+    noise(0.14 + 0.1 * k, 0.22 + 0.2 * k, 520, 0, false, "lowpass", 0.8);
+    noise(0.08, 0.12 + 0.12 * k, 2600, 0.02, false, "bandpass", 1.2);
+    if (k > 0.45) tone(110, 0.12, "square", 0.18 * k, 55, 0.04);
+  },
   caught: () => { tone(392, 0.3, "sawtooth", 0.3, 180); tone(311, 0.4, "sawtooth", 0.25, 140, 0.15); },
   bonk: () => { tone(196, 0.16, "square", 0.4, 98); tone(311, 0.1, "triangle", 0.22, undefined, 0.05); noise(0.06, 0.12, 700); }, // car clonk + dizzy wobble
   rescue: () => [659, 784, 988].forEach((f, i) => tone(f, 0.14, "sine", 0.4, undefined, i * 0.08)),
-  zombie: () => tone(140 + Math.random() * 40, 0.5, "sawtooth", 0.16, 90),
+  // 🧟 zombie — random between a moan, a rattling gurgle and a hungry snarl
+  zombie: () => {
+    const r = Math.random();
+    if (r < 0.4) { tone(130 + Math.random() * 40, 0.7, "sawtooth", 0.17, 80, 0, false); noise(0.5, 0.06, 300, 0.05, false, "bandpass", 1.5, 180); }                         // moan
+    else if (r < 0.75) { tone(95, 0.5, "square", 0.1, 70); tone(110, 0.5, "sawtooth", 0.12, 75, 0.03); noise(0.45, 0.1, 500, 0, false, "bandpass", 4, 260); }                // gurgle
+    else { tone(210, 0.28, "sawtooth", 0.17, 120); noise(0.3, 0.16, 800, 0, false, "bandpass", 2, 400); tone(160, 0.3, "square", 0.08, 90, 0.12); }                          // snarl
+  },
   alert: () => tone(740, 0.1, "square", 0.22, 988),
   siren: () => { tone(620, 0.26, "square", 0.15, 900); tone(900, 0.26, "square", 0.15, 620, 0.26); tone(620, 0.3, "square", 0.12, 900, 0.52); },
   win: () => [523, 659, 784, 1047, 1319].forEach((f, i) => tone(f, 0.3, "triangle", 0.42, undefined, i * 0.12)),
@@ -93,7 +441,7 @@ export const sfx = {
   click: () => tone(700, 0.05, "triangle", 0.25),
   star: () => tone(1200, 0.2, "sine", 0.3, 400),
   // rare super-power fanfare — sparkly ascending arpeggio
-  power: () => [523, 784, 1047, 1319, 1568].forEach((f, i) => tone(f, 0.14, "triangle", 0.38, undefined, i * 0.06)),
+  power: () => { [523, 784, 1047, 1319, 1568].forEach((f, i) => tone(f, 0.14, "triangle", 0.38, undefined, i * 0.06)); noise(0.3, 0.07, 3500, 0.05, false, "highpass"); },
   // teleport poof — quick rising-then-vanishing whoosh
   blink: () => { tone(980, 0.14, "sine", 0.3, 240); noise(0.1, 0.16, 1400); },
   // animal morph — silly downward wobble (you now go "moo")
@@ -115,7 +463,7 @@ export const sfx = {
   // a weapon swings through air
   swing: () => noise(0.1, 0.14, 1300),
   // blade/claw connects
-  stab: () => { tone(260, 0.08, "sawtooth", 0.34, 110); noise(0.07, 0.22, 800); },
+  stab: () => { tone(260, 0.08, "sawtooth", 0.34, 110); noise(0.07, 0.22, 800); tone(130, 0.09, "sine", 0.22, 70, 0.01); },
   // long distant wolf howl at dusk
   howl: () => { tone(240, 0.9, "sine", 0.24, 400); tone(380, 0.8, "sine", 0.14, 240, 0.35); noise(0.7, 0.05, 300, 0.1); },
   // dissonant possession sting — the spirit picks its host
@@ -175,7 +523,12 @@ export function startMusic() {
     if (muted || document.hidden || musicVol <= 0.001) return;
     const bar = Math.floor(step / 8) % 4;
     const root = ROOTS[bar];
-    if (step % 8 === 0) tone(root / 2, 0.5, "sine", 0.16, undefined, 0, true);
+    if (step % 8 === 0) {
+      tone(root / 2, 0.5, "sine", 0.16, undefined, 0, true);
+      // warm pad: root + fifth + major tenth, slow swell so the lobby feels alive, not beepy
+      [root, root * 1.5, root * 2.52].forEach((f, i) =>
+        voice(f, 2.3, "sine", 0.045 - i * 0.008, undefined, { isMusic: true, attack: 0.9, lp: 1400 }));
+    }
     if (step % 2 === 0) {
       const n = root * Math.pow(2, SCALE[(step * 3 + bar) % SCALE.length] / 12);
       tone(n, 0.22, "triangle", 0.07, undefined, 0, true);

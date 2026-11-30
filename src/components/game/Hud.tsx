@@ -653,6 +653,7 @@ function NightStrip() {
   const matchStartsAt = useGame((s) => s.matchStartsAt);
   const seasonId = useGame((s) => s.seasonId);
   const forceStart = useGame((s) => s.forceStartMatch);
+  const roamWaiting = useGame((s) => s.mp.players.length); // 🏙 real players in the shared roam lobby
   const nightNo = useGame((s) => s.hud.nightNo);
   const phase = useGame((s) => s.hud.phase);
   const phaseLeft = useGame((s) => s.hud.phaseLeft);
@@ -661,6 +662,7 @@ function NightStrip() {
   const aliveTotal = useGame((s) => s.hud.aliveTotal);
   const zoneLevel = useGame((s) => s.hud.zoneLevel);
   const zoneR = useGame((s) => s.hud.zoneR);
+  const zoneClosing = useGame((s) => !!s.hud.zoneClosing);
   const outsideWall = useGame((s) => s.hud.outsideWall);
   const dawnLeft = useGame((s) => s.hud.dawnLeft);
   const dawnOutside = useGame((s) => s.hud.dawnOutside);
@@ -703,6 +705,11 @@ function NightStrip() {
           <span className="whitespace-nowrap text-[10px] font-black uppercase tracking-wider text-amber-200 sm:text-[11px]">
             {def?.title ?? "Season"} drop in {left}s — roam the town
           </span>
+          {roamWaiting > 1 && (
+            <span className="whitespace-nowrap rounded bg-emerald-500/20 px-1.5 text-[10px] font-black text-emerald-200 sm:text-[11px]">
+              👥 {roamWaiting} waiting
+            </span>
+          )}
           <span className="rounded bg-white/10 px-1 text-[10px] font-black tabular-nums text-white/85 sm:text-[11px]">{left}s</span>
         </div>
         <button
@@ -772,10 +779,12 @@ function NightStrip() {
           className={`rounded-full border px-2 py-1 text-[10px] font-black tabular-nums backdrop-blur-md ${
             outsideWall
               ? "animate-pulse border-rose-400/80 bg-rose-600/70 text-white shadow-[0_0_14px_rgba(244,63,94,0.65)]"
-              : "border-teal-300/40 bg-teal-950/60 text-teal-200"
+              : zoneClosing
+                ? "animate-pulse border-amber-300/70 bg-amber-900/60 text-amber-100"
+                : "border-teal-300/40 bg-teal-950/60 text-teal-200"
           }`}
         >
-          {outsideWall ? "☢️ OUT!" : `🧱 ${zoneR}u`}
+          {outsideWall ? "☢️ OUT!" : zoneClosing ? `🧱 ▼ ${zoneR}u closing` : `🧱 ${zoneR}u`}
         </span>
       )}
     </div>

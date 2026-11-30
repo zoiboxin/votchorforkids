@@ -182,6 +182,10 @@ interface ActState {
   fade: number;
   /** combo cycle counter (punch jab → cross → hook, sword slashes) */
   cy: number;
+  /** 👣 UPPER-BODY layer — the clip drives spine/arms/head only and the legs
+   *  keep their locomotion (an attack thrown on the move no longer freezes the
+   *  stride and skates the body across the ground) */
+  upper: boolean;
   /** previous-frame inputs for rising-edge detection */
   last: { swing: number; attack: number; getup: number; air: boolean; flip: number; eat: boolean; hurt: boolean; pickup: boolean };
 }
@@ -193,7 +197,7 @@ function actOf(st: GlbInstance): ActState {
   if (!a) {
     // "pickup" registered like the other edge keys — character.ts drives the
     // Pick up one-shot (CLIPS.pickUp) from glbEdge(st, "pickup", …) at line 808
-    a = { name: null, w: 0, t: 0, dur: Infinity, fade: 0.14, cy: 0, last: { swing: 0, attack: 0, getup: 0, air: false, flip: 0, eat: false, hurt: false, pickup: false } };
+    a = { name: null, w: 0, t: 0, dur: Infinity, fade: 0.14, cy: 0, upper: false, last: { swing: 0, attack: 0, getup: 0, air: false, flip: 0, eat: false, hurt: false, pickup: false } };
     actStates.set(st, a);
   }
   return a;
@@ -218,7 +222,32 @@ export function glbWarmClip(st: GlbInstance, name: string): void {
  *  Returns false when the clip isn't built yet — the fetch is kicked once and
  *  the caller keeps its procedural overlay until it lands (or forever, when
  *  the clip failed — the game never blocks on a clip). */
-export function glbWantAct(st: GlbInstance, name: string, opts?: { loop?: boolean; fade?: number; dur?: number }): boolean {
+/** leg + root bones an upper-body layer must never touch */
+const LOWER_BONES = ["Hips", "LeftUpLeg", "LeftLeg", "LeftFoot", "LeftToeBase", "RightUpLeg", "RightLeg", "RightFoot", "RightToeBase"] as const;
+const LOWER_RE = /(^|[:|/])(Hips|LeftUpLeg|LeftLeg|LeftFoot|LeftToeBase|LeftToe_End|RightUpLeg|RightLeg|RightFoot|RightToeBase|RightToe_End)$/;
+const upperClips = new WeakMap<THREE.AnimationClip, THREE.AnimationClip>();
+/** Same clip minus every leg/root track. Built clips bind tracks by node UUID
+ *  (retargeted per instance), so the instance's own leg bones are matched by
+ *  uuid AND by name (stock clips keep bone names). */
+function upperOf(clip: THREE.AnimationClip, st: GlbInstance): THREE.AnimationClip {
+  let u = upperClips.get(clip);
+  if (!u) {
+    const lower = new Set<string>();
+    for (const n of LOWER_BONES) { const b = (st.bones as Record<string, THREE.Object3D | undefined>)[n]; if (b) { lower.add(b.uuid); lower.add(b.name); } }
+    const tracks = clip.tracks.filter((t) => {
+      const node = t.name.slice(0, t.name.lastIndexOf("."));
+      return !lower.has(node) && !LOWER_RE.test(node);
+    });
+    u = new THREE.AnimationClip(clip.name + "#upper", clip.duration, tracks);
+    upperClips.set(clip, u);
+  }
+  return u;
+}
+/** an upper layer outweighs the walk cycle on the shared spine/arm bones
+ *  (the mixer averages quaternions by weight: 4 : 1 ≈ 80 % attack pose) */
+const UPPER_GAIN = 4;
+
+export function glbWantAct(st: GlbInstance, name: string, opts?: { loop?: boolean; fade?: number; dur?: number; upper?: boolean }): boolean {
   const a = actOf(st);
   if (a.name === name) return true;
   // 🚦 switch governor — a body may not change activities within 120 ms of
@@ -237,7 +266,8 @@ export function glbWantAct(st: GlbInstance, name: string, opts?: { loop?: boolea
     const prev = st.actions[a.name];
     if (prev) prev.setEffectiveWeight(0);
   }
-  const action = st.mixer.clipAction(clip);
+  const upper = !!opts?.upper;
+  const action = st.mixer.clipAction(upper ? upperOf(clip, st) : clip);
   st.actions[name] = action;
   action.reset();
   action.setLoop(opts?.loop === false ? THREE.LoopOnce : THREE.LoopRepeat, Infinity);
@@ -246,6 +276,7 @@ export function glbWantAct(st: GlbInstance, name: string, opts?: { loop?: boolea
   action.setEffectiveWeight(0);
   action.play();
   a.name = name;
+  a.upper = upper;
   a.t = 0;
   a.dur = opts?.loop === false ? (opts.dur ?? clip.duration) : Infinity;
   a.fade = opts?.fade ?? 0.14;
@@ -317,7 +348,7 @@ export function glbActUpdate(st: GlbInstance, dt: number): number {
   }
   if (a.name) {
     const act = st.actions[a.name];
-    if (act) act.setEffectiveWeight(a.w);
+    if (act) act.setEffectiveWeight(a.w * (a.upper ? UPPER_GAIN : 1));
   }
   const target = a.name ? 1 : 0;
   const rate = target > a.w ? 1 / Math.max(0.04, a.fade) : 9; // fade-in per clip, brisk release
@@ -328,3 +359,6 @@ export function glbActUpdate(st: GlbInstance, dt: number): number {
 
 /** How much locomotion should be damped this frame (1 = fully owned). */
 export const glbActDamp = (st: GlbInstance): number => actOf(st).w;
+/** How much the LEGS' locomotion should be damped — 0 while an upper-body
+ *  layer plays (the stride keeps walking under the attack). */
+export const glbActLegDamp = (st: GlbInstance): number => { const a = actOf(st); return a.upper && a.name ? 0 : a.w; };

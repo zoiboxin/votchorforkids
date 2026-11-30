@@ -12,7 +12,7 @@ import { useGameInput, requestGameLock } from "./Scene";
 import { net, sessionSeed } from "@/lib/game/net/client";
 import { MASTER_MATCH_SEED } from "@/lib/game/constants";
 import { attachNet, type NetHandle } from "@/lib/game/net/engineNet";
-import { enterMatchLobby, leaveMatchmaking } from "@/lib/game/net/matchlobby";
+import { enterMatchLobby, leaveMatchmaking, syncMpRoster } from "@/lib/game/net/matchlobby";
 import type { Appearance } from "@/lib/game/constants";
 import { gearSummary, ownedGear } from "@/lib/game/shop";
 import { Hud } from "./Hud";
@@ -58,6 +58,8 @@ export function GameRoot() {
   const [runId, setRunId] = useState(0);
   /** true while this run is a networked co-op session */
   const mpRef = useRef(false);
+  /** 🏙 claims a relay seat for the lobby roam (set below, called by boot) */
+  const joinRoamLobbyRef = useRef<(() => void) | null>(null);
 
   /** 🎒 the LOCKER promise — only EQUIPPED purchases ride into the match.
    *  The Locker Room page is the single place that decides this list; every
@@ -114,7 +116,9 @@ export function GameRoot() {
     // 🗓️ the lobby roam arms its countdown; a match clears it
     if (mode === "lobby") {
       useGame.getState().setLobbyRoam(true);
-      useGame.getState().setMatchStartsAt(Date.now() + LOBBY_ROAM_MS);
+      // ⏱ the clock is armed in boot() once the island is actually on screen —
+      // a slow first load used to eat most of the 45 s before you could move
+      useGame.getState().setMatchStartsAt(0);
     } else {
       useGame.getState().setLobbyRoam(false);
       useGame.getState().setMatchStartsAt(0);
@@ -184,6 +188,13 @@ export function GameRoot() {
         eng.playerName = useGame.getState().playerName || "You"; // survivor name for the start toast
         useGame.getState().setScreen("play");
         eng.start();
+        if (mode === "lobby") {
+          // 🏙 the roam clock starts NOW — unless a shared room deadline already
+          // arrived (joined a gathering lobby), in which case that one rules
+          const shared = net.lobby?.lobbyEndsAt ?? 0;
+          useGame.getState().setMatchStartsAt(shared > Date.now() ? shared : Date.now() + LOBBY_ROAM_MS);
+          joinRoamLobbyRef.current?.();
+        }
         // weld the mouse to the camera as the world appears — the helper retries
         // via rAF until the 3D canvas mounts; blocked locks fall back to
         // free-look + hold Z / X to turn (HUD shows the hint)
@@ -360,8 +371,70 @@ export function GameRoot() {
     st.setLobbyRoam(false);
     engineRef.current = null; // drop the roam engine — boot() grows the arena
     setEngine(null);
+    // 🌐 seated in the roam lobby → this IS the shared launch: boot straight
+    // into the room's seeded arena (no second match-lobby wait). The host
+    // flips the room LIVE so late quick-joiners know a night is running.
+    if (net.code && net.slot >= 0) {
+      mpRef.current = true;
+      if (net.isHost) {
+        if (!net.sessionStarted) net.sendSeason(st.seasonId || "s1");
+        net.send({ t: "start" });
+        net.sessionStarted = true;
+      }
+    }
     startGame("match");
   }, [startGame]);
+
+  /* ---------- 🏙 the lobby roam is a REAL shared lobby ----------
+   * While you roam the town island, a relay seat is claimed in the background:
+   *   • a room still gathering → you join it and ADOPT its countdown, so every
+   *     player waiting in the lobby drops at the same second
+   *   • nothing gathering → you host a fresh room and the relay owns your
+   *     remaining roam time as the shared deadline for anyone who joins
+   *   • the only open room is a night ALREADY running → you don't crash into
+   *     it (that forced a second 30 s match lobby + rewound everyone's night);
+   *     you host your own fresh lobby instead
+   * Relay down → the private roam clock still runs and the drop goes solo. */
+  useEffect(() => {
+    let alive = true;
+    joinRoamLobbyRef.current = () => {
+      if (net.code && net.slot >= 0) return; // already seated
+      const st0 = useGame.getState();
+      const name = st0.playerName || "Survivor";
+      const inRoam = () => alive && useGame.getState().screen === "play" && useGame.getState().lobbyRoam;
+      void (async () => {
+        try {
+          let r = await net.quick(name, st0.look as Appearance);
+          if (!inRoam()) { if (!mpRef.current) leaveMatchmaking(); return; }
+          if (r.started) {
+            net.leave();
+            const lobby = await net.create(name, useGame.getState().look as Appearance);
+            r = { lobby, started: false };
+            if (!inRoam()) { leaveMatchmaking(); return; }
+          }
+          syncMpRoster(r.lobby);
+          const shared = r.lobby.lobbyEndsAt ?? 0;
+          const st = useGame.getState();
+          if (shared > Date.now()) {
+            st.setMatchStartsAt(shared); // join the room's clock
+          } else {
+            if (net.isHost) net.sendSeason(st.seasonId || "s1");
+            net.startCountdown(Math.max(5000, st.matchStartsAt - Date.now())); // our clock becomes the room's
+          }
+        } catch {
+          /* relay unreachable — private roam clock keeps running */
+        }
+      })();
+    };
+    const un = net.onLobby((l) => {
+      const st = useGame.getState();
+      if (st.screen !== "play" || !st.lobbyRoam) return;
+      syncMpRoster(l);
+      const at = l.lobbyEndsAt ?? 0;
+      if (at > Date.now() && Math.abs(at - st.matchStartsAt) > 400) st.setMatchStartsAt(at);
+    });
+    return () => { alive = false; joinRoamLobbyRef.current = null; un(); };
+  }, []);
 
   useEffect(() => {
     useGame.getState().setForceStartMatch(startSeasonMatch);
@@ -389,6 +462,8 @@ export function GameRoot() {
       const sc = useGame.getState().screen;
       if (sc === "matchlobby" || sc === "lobby" || sc === "landing") {
         useGame.getState().mpStartRun?.();
+      } else if (sc === "play" && useGame.getState().lobbyRoam) {
+        useGame.getState().forceStartMatch?.(); // 🏙 host dropped — the roam lobby follows
       }
     });
     return unStart;
@@ -403,6 +478,7 @@ export function GameRoot() {
   useEffect(() => {
     const unLobby = net.onLobby((l) => {
       if (useGame.getState().screen !== "play") return;
+      if (useGame.getState().lobbyRoam || engineRef.current?.mode === "lobby") return; // 🏙 that's OUR waiting clock, not a restart
       if (l.phase === "lobby" && l.lobbyEndsAt && l.lobbyEndsAt > Date.now() && l.lobbyEndsAt !== relobbyAtRef.current) {
         relobbyAtRef.current = l.lobbyEndsAt;
         useGame.getState().pushToast("🏟️ New survivors are gathering in the lobby — the night RESTARTS fresh for everyone shortly!", "info");

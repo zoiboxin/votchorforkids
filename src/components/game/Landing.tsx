@@ -164,7 +164,22 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
   const socketRef = useRef<Socket | null>(null);
   const openRef = useRef(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
-  const meRef = useRef(name);
+  /* 🪪 a soul with no profile name chats under a STABLE per-browser guest tag
+   * ("Guest-7K2F") — they all used to share the literal name "Guest", so every
+   * guest's lines rendered as YOUR OWN, never rang the bell, and one guest's
+   * auto-mute (moderation is keyed by name) silenced every guest at once */
+  const [guestTag] = useState(() => {
+    const k = "7n-chat-guest";
+    let t = lsGet(k);
+    if (!t || !/^Guest-[A-Z0-9]{4}$/.test(t)) {
+      const A = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+      t = "Guest-" + Array.from({ length: 4 }, () => A[Math.floor(Math.random() * A.length)]).join("");
+      try { localStorage.setItem(k, t); } catch { /* private mode — tag lives for this tab */ }
+    }
+    return t;
+  });
+  const me = name || guestTag;
+  const meRef = useRef(me);
   const sysIdRef = useRef(1);
   /* 📜 load-earlier pagination + ⚙️ prefs mirrored into refs so the socket
    * handlers always read fresh values without re-binding the socket */
@@ -184,7 +199,7 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
   };
 
   /* keep the sender identity fresh for the unseen-badge check */
-  useEffect(() => { meRef.current = name || "Guest"; }, [name]);
+  useEffect(() => { meRef.current = me; }, [me]);
 
   /* restore the persisted chat prefs once (bell / timestamps / block list) */
   useEffect(() => {
@@ -563,7 +578,7 @@ function GlobalChatDock({ name, placement }: { name: string; placement: "rail" |
               ) : (
                 <>
                   {chat.map((m, i) => {
-                    const mine = m.name === (name || "Guest");
+                    const mine = m.name === me;
                     const newDay = i === 0 || new Date(m.ts).toDateString() !== new Date(chat[i - 1].ts).toDateString();
                     const blockable = !mine && m.name !== "NightLine";
                     return (
@@ -712,6 +727,124 @@ export function CookieBar() {
   );
 }
 
+/* ---------------- 👋 first-visit name card ---------------- */
+const LS_NAME_CARD = "vc_name_card_v1";
+/** names nobody may wear: the system voice, staff words, and the auto guest tags */
+const RESERVED_NAME = /^(nightline|admin|administrator|moderator|mod|system|server|guest([-_ ]?\w{0,6})?)$/i;
+/** why a typed name can't be used (null = good to go) */
+function nameProblem(raw: string): string | null {
+  const n = raw.trim();
+  if (n.length < 2) return "At least 2 characters.";
+  if (n.length > 16) return "16 characters max.";
+  if (!/^[\p{L}\p{N}][\p{L}\p{N} _.-]*$/u.test(n)) return "Letters, numbers, spaces, - _ . only (start with a letter or number).";
+  if (/\s{2,}/.test(n)) return "One space at a time.";
+  if (RESERVED_NAME.test(n)) return "That name is reserved — pick another.";
+  return null;
+}
+
+/** One-time welcome card: a brand-new player names their survivor before
+ *  anything else. Shown once per device (the flag is set on save or skip);
+ *  players who already have a name never see it. */
+function WelcomeNameCard() {
+  const playerName = useGame((s) => s.playerName);
+  // the game renders client-only (ssr: false), so storage is safe to read here
+  const [done, setDone] = useState(() => lsGet(LS_NAME_CARD) === "1");
+  const [name, setName] = useState("");
+  const [touched, setTouched] = useState(false);
+  // a name that arrives some other way (the multiplayer form, Profile) also retires the card
+  if (done || playerName.trim()) return null;
+  const problem = nameProblem(name);
+  const finish = (n: string) => {
+    lsSet(LS_NAME_CARD, "1");
+    setDone(true);
+    useGame.getState().setName(n.trim().replace(/\s+/g, " "));
+  };
+  const save = () => {
+    setTouched(true);
+    if (problem) { sfx.deny(); return; }
+    sfx.pickup();
+    finish(name);
+  };
+  const roll = () => {
+    sfx.click();
+    const pool = NAME_SUGGESTIONS.filter((s) => s !== name);
+    setName(pool[Math.floor(Math.random() * pool.length)] ?? NAME_SUGGESTIONS[0]);
+    setTouched(false);
+  };
+  const skip = () => {
+    sfx.click();
+    finish(NAME_SUGGESTIONS[Math.floor(Math.random() * NAME_SUGGESTIONS.length)]);
+  };
+  return (
+    <div className="fixed inset-0 z-[70] flex items-center justify-center bg-slate-950/75 p-4 backdrop-blur-sm">
+      <motion.div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="name-card-title"
+        initial={{ opacity: 0, y: 18, scale: 0.96 }}
+        animate={{ opacity: 1, y: 0, scale: 1 }}
+        transition={{ type: "spring", stiffness: 260, damping: 22 }}
+        className="w-full max-w-sm rounded-2xl border border-white/15 bg-slate-900/95 p-5 text-white shadow-2xl"
+      >
+        <div className="text-3xl">🌙</div>
+        <h2 id="name-card-title" className="mt-1 text-xl font-black uppercase tracking-wide">Welcome to 7Nights</h2>
+        <p className="mt-1 text-sm font-semibold text-white/65">
+          What should the town call you? Your name shows in chat, in matches and on the leaderboard.
+        </p>
+        <form
+          className="mt-4"
+          onSubmit={(e) => { e.preventDefault(); save(); }}
+        >
+          <label htmlFor="name-card-input" className="mb-1.5 block text-xs font-bold uppercase tracking-wide text-white/70">
+            Survivor name
+          </label>
+          <div className="flex gap-2">
+            <Input
+              id="name-card-input"
+              autoFocus
+              value={name}
+              maxLength={16}
+              autoComplete="off"
+              spellCheck={false}
+              placeholder="e.g. Chintu"
+              onChange={(e) => { setName(e.target.value.slice(0, 16)); setTouched(true); }}
+              aria-invalid={touched && !!problem}
+              aria-describedby="name-card-hint"
+              className="border-white/25 bg-white/10 text-white placeholder:text-white/40"
+            />
+            <Button
+              type="button"
+              onClick={roll}
+              aria-label="Suggest a random name"
+              title="Suggest a name"
+              className="shrink-0 rounded-md bg-white/10 px-3 text-lg ring-1 ring-white/20 hover:bg-white/20"
+            >
+              🎲
+            </Button>
+          </div>
+          <div id="name-card-hint" className={`mt-1.5 min-h-[1rem] text-[11px] font-bold ${touched && problem ? "text-rose-300" : "text-white/45"}`}>
+            {touched && problem ? problem : `${name.trim().length}/16 · you can change it later in Profile`}
+          </div>
+          <Button
+            type="submit"
+            disabled={!!problem}
+            className="mt-3 h-11 w-full rounded-md bg-yellow-400 text-base font-black uppercase tracking-wide text-slate-950 hover:bg-yellow-300 disabled:opacity-50"
+          >
+            Let&apos;s go
+          </Button>
+          <button
+            type="button"
+            onClick={skip}
+            className="mt-2 w-full text-center text-[11px] font-bold text-white/50 underline-offset-2 hover:text-white/80 hover:underline"
+          >
+            Skip — pick a random name for me
+          </button>
+        </form>
+      </motion.div>
+    </div>
+  );
+}
+
 export function Landing({ onQuickPlay }: { onQuickPlay?: () => void }) {
   const setScreen = useGame((s) => s.setScreen);
   const playerName = useGame((s) => s.playerName);
@@ -745,9 +878,10 @@ export function Landing({ onQuickPlay }: { onQuickPlay?: () => void }) {
   /* audio unlock + warm the leaderboard cache (same as the old landing) */
   useEffect(() => {
     fetch("/api/scores").then((r) => r.json()).then((d) => useGame.getState().setScores(d.scores ?? [])).catch(() => {});
-    const unlock = () => { primeAudio(); startMusic(); window.removeEventListener("pointerdown", unlock); };
-    window.addEventListener("pointerdown", unlock);
-    return () => window.removeEventListener("pointerdown", unlock);
+    const evs = ["pointerdown", "keydown", "touchstart"] as const;
+    const unlock = () => { primeAudio(); startMusic(); evs.forEach((e) => window.removeEventListener(e, unlock)); };
+    evs.forEach((e) => window.addEventListener(e, unlock, { passive: true }));
+    return () => evs.forEach((e) => window.removeEventListener(e, unlock));
   }, []);
 
   /* ☁️ logged in + cookies accepted → pull this player's cloud profile ONCE so
@@ -1089,6 +1223,7 @@ export function Landing({ onQuickPlay }: { onQuickPlay?: () => void }) {
         </div>
       </footer>
 
+      <WelcomeNameCard />
       <HowToPlay open={help} onOpenChange={setHelp} />
       <SettingsDialog open={settingsOpen} onOpenChange={setSettingsOpen} />
       <StatsDialog open={statsOpen} onOpenChange={setStatsOpen} />

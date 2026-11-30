@@ -5,7 +5,7 @@ import {
   DELIVER_RADIUS, DETECT_BASE, DETECT_CARRY_BONUS, DETECT_STAR_BONUS, DETAIN_SECONDS, DROP_SCATTER,
   ESCAPE_LOST_S, FLIP_S, GRAVITY, GRAVEYARD, HAUL_CAMP_R, HEARSE_GUARD_COUNT_MAX, HEARSE_GUARD_COUNT_MIN, HEARSE_GUARD_DMG, HEARSE_GUARD_HP, HEARSE_GUARD_HOME_R, HEARSE_GUARD_LEASH, HEARSE_GUARD_SPEED, HEARSE_HOARD, HEARSE_TYPE, HURT_FLASH_S, ITEMS, INV_SLOTS, INV_STACK, ITEM_COUNT,
   ITEM_RESPAWN_S, JUMP_COST, JUMP2_COST, JUMP_BUFFER_S, JUMP_MULT, LAND_SQUASH_S, LAND_GRACE_S, LICENSE_COUNT, LICENSE_PICKUP_R, MAGNET_PULL, MAGNET_RADIUS, MASTER_MATCH_SEED, MAX_CARRY, MAX_CIV_HELD, MORPH_ANIMALS, PICKUP_RADIUS,
-  FREEFALL_DRIFT, FREEFALL_VMAX, AUTO_CHUTE_MIN_H, AUTO_CHUTE_VY,
+  FREEFALL_DRIFT, FREEFALL_VMAX, AUTO_CHUTE_MIN_H, AUTO_CHUTE_VY, FALL_SAFE_VY, FALL_DMG_PER_U,
   POINTS_DELIVER, POINTS_PICKUP, POINTS_RESCUE, POLICE_COUNT, POLICE_SPEED, POLICE_SPRINT, POLICE_STATIONS, POWER_COUNT, POWER_JUNGLE_SHARE, POWER_PICKUP_R, POWER_RESPAWN_S, POWERS, RELEASE_GRACE_S, RESCUE_POINTS,
   RESCUE_RADIUS, RUNNER_CATCH_CD, RUNNER_CATCH_R, RUNNER_COUNT, RUNNER_FLEE_R, RUNNER_LOSE_DELIVERIES, RUNNER_VOTE_RESPAWN_S, SCAVENGER_COUNT, SCAVENGER_SENSE_R, SPAWN, SONIC_MULT, STAR_DECAY_S, TAXI_TYPE, TOTAL_VOTES, TRAFFIC_COUNT, VEHICLE_AXLE, VEHICLE_AXLE_R, VEHICLE_GLB, VEHICLE_LABELS, VEHICLE_POOL, VEHICLE_STEER, VEHICLE_TOP, VAN_AXLE, VAN_LOAD_S, VAN_PATROL_GATE_S, VAN_PATROL_WAIT_S, VAN_RADIUS, VAN_SPEED, VAN_UNLOAD_S,
   AIRPORT, PLANE_COUNT, POWER_CARRY,
@@ -18,7 +18,7 @@ import {
   POINTS_BUILD, POINTS_HARVEST, POINTS_KILL_BEAST, POINTS_KILL_GUARD, POINTS_KILL_PLAYER, POINTS_KILL_ZOMBIE, POINTS_HEARSE_BONUS, POINTS_NIGHT, POINTS_RIGHT_ACCUSE,
   POINTS_WRONG_ACCUSE, ROCK_HITS, ROCK_PER_BOULDER, TOOL_PICKUP_R, TOOL_SPAWN, TOOLS,
   TREE_HITS, WOOD_PER_TREE, WIN_BONUS, PLAYERS_TOTAL, ZOMBIE_CREW_DMG, ZOMBIE_HP,
-  ZONE_DRAIN_BASE, ZONE_DRAIN_STEP, ZONE_GRACE_S, DAWN_LIFE_PCT, DAWN_WARN_S,
+  ZONE_DRAIN_BASE, ZONE_DRAIN_STEP, ZONE_GRACE_S, DAWN_LIFE_PCT, DAWN_WARN_S, ZONE_SHRINK_S,
   MONEY_PER_PILE, CASH_RESPAWN_S, CREW_PURSE, CIV_PURSE, ZOMBIE_PURSE, POINTS_LOOT, POLICE_CREW,
   POLICE_OUTFITS,
   CIV_PANIC_R, CREW_PANIC_R, ZOMBIE_HUNT_R, ZOMBIE_SNIFF, ZOMBIE_SWARM_CAP,
@@ -33,9 +33,10 @@ import { clamp, mulberry32, range } from "./rng";
 import type { OwnedGear } from "./shop";
 import { addDynamicCircle, freeSpot, lineClear, refreshCarCircle, resolve, ringTrafficPoint, ROADS, scatterSpots, spotNear, standTopAt, terrainHeight, TOWN_SQUARE, type Car, type CircleCollider, type World } from "./worldgen";
 import { LOBBY_MAP, type MapInfo } from "./mapInfo";
+import { roadEdgeDist, snowIceMask } from "./seasonWorld";
 import { nightFactor, newBody, stepBody, stepNpc, type Body, type SteerMemory } from "./sim";
 import { botBrain } from "./botBrain";
-import { sfx, startDrone, stopDrone, setInsects, stopInsects } from "./audio";
+import { sfx, startDrone, stopDrone, setInsects, stopInsects, setEngineLoop, setPlaneLoop, setDropAudio } from "./audio";
 import { preloadModels } from "./models";
 import { preloadVehicles } from "./glbVehicles";
 import { preloadAirportModels } from "./airportModels";
@@ -537,6 +538,8 @@ export interface HudData {
   zoneLevel: number;
   /** current safe-zone radius in world units */
   zoneR: number;
+  /** 🧱 the wall is sweeping inward right now */
+  zoneClosing?: boolean;
   /** true while YOU stand outside the safe zone — HUD drain warning */
   outsideWall: boolean;
   /** 🌅 seconds left of the pre-dawn warning window (0 = night not about to end) */
@@ -2038,6 +2041,7 @@ export class GameEngine {
     d.phase = "fall";
     d.vy = -5;
     d.jumped = true;
+    sfx.jumpOut(); // 🚪 the ramp opens — slipstream roar
     const path = this.deployPath;
     const L = Math.hypot(path.x1 - path.x0, path.z1 - path.z0) || 1;
     // inherit the ship's momentum — the leap arcs forward before gravity takes
@@ -2111,7 +2115,7 @@ export class GameEngine {
       d.vy = Math.max(-FREEFALL_VMAX, d.vy - GRAVITY * dt * 1.35);
       if (p.y + d.vy * dt - ground <= CHUTE_ALT) {
         d.phase = "chute";
-        sfx.bonk(); // the canopy snaps open
+        sfx.chute(); // the canopy snaps open
         this.toast("🪂 Chute open! Glide to your drop and land running.", "good");
       }
     } else {
@@ -2126,8 +2130,10 @@ export class GameEngine {
     // 🥾 TOUCHDOWN — boots on the roof (or the dirt), combat state begins (invuln re-armed)
     p.y = ground;
     p.vy = 0;
+    p.onGround = true; p.airT = 0; p.jumps = 0; // the body is GROUNDED now — walk pose, ground steering, no stale airtime
     this.squashT = LAND_SQUASH_S;
     sfx.land();
+    this.fxQueue.push({ type: "confetti", x: p.x, y: p.y + 0.2, z: p.z, hue: 0.6, kind: "dust", power: 0.35 });
     this.invulnT = LAND_GRACE_S;
     this.deploy = null;
     this.toast("🥾 Landed! Arms, snacks & cash are out there — gear up before dusk!", "good");
@@ -2178,7 +2184,7 @@ export class GameEngine {
     /* --- 7 Nights: rewind the story --- */
     this.nightNo = 1; this.phase = "day"; this.phaseT = PHASE_DAY_S;
     this.possessed = []; this.youPossessed = false; this.lastPossessed = []; this.lastClue = null;
-    this.zoneLevel = 0; this.zoneGraceT = 0; this.outsideWall = false; this.zoneToastCd = 0; // 🧱 the wall rewinds too
+    this.zoneLevel = 0; this.zoneShrinkFrom = 0; this.zoneShrinkAt = 0; this.zoneGraceT = 0; this.outsideWall = false; this.zoneToastCd = 0; // 🧱 the wall rewinds too
     this.dawnLeft = 0; this.dawnOutside = false; this.dawnWarnCd = 0; // 🌅 the pre-dawn warning rewinds too
     this.tools = []; this.held = -1; this.res = { wood: 0, rock: 0 };
     this.attackCd = 0; this.accuseCd = 0; this.heartT = 0;
@@ -4065,7 +4071,7 @@ export class GameEngine {
       stamina: Math.round(d.stamina > 0 ? Math.min(d.stamina, Math.max(0, 100 - (this.stamina - d.stamina))) : 0),
       at: Date.now(),
     };
-    if (d.kind === "fruit" || d.kind === "drink") sfx.eat(); else sfx.rescue();
+    if (d.kind === "drink") sfx.drink(); else if (d.kind === "fruit") sfx.eat(); else sfx.heal();
     this.exhaustedAnnounced = false; // energy came back — allow the exhausted hint next time
     this.toast(`${d.emoji} ${d.msg}`, "good");
   }
@@ -4140,7 +4146,7 @@ export class GameEngine {
   private storePower(def: number, x: number, z: number) {
     this.powerPockets.push(def); // the gem waits here until usePower() unleashes it
     const d = POWERS[def];
-    sfx.power();
+    sfx.powerUp();
     this.fxQueue.push({ type: "confetti", x, y: 1.3, z, hue: Math.random() });
     this.toast(`${d.emoji} ${d.name} collected! (${this.powerPockets.length}/${POWER_CARRY} pocketed) — press G to unleash the first, or tap its ✨ slot.`, "good");
   }
@@ -4161,6 +4167,9 @@ export class GameEngine {
       : null;
     sfx.power();
     if (d.kind === "morph") sfx.morph();
+    else if (d.kind === "sonic") sfx.zip();
+    else if (d.kind === "jump") sfx.boing();
+    else if (d.kind === "magnet") sfx.magnet();
     this.fxQueue.push({ type: "confetti", x, y: 1.3, z, hue: Math.random() });
     this.toast(d.msg, "good");
     if (replaced) this.toast(`${replaced.emoji} ${replaced.name} cut short — one power runs at a time!`, "info");
@@ -4256,8 +4265,33 @@ export class GameEngine {
 
   /** 🧱 current safe-zone radius in world units (level 0 = the whole map). */
   zoneRadius(): number {
+    const R = this.zoneTargetRadius();
+    // 🧱 the wall CLOSES IN over ZONE_SHRINK_S instead of teleporting: players
+    // watch it sweep toward them and the drain only bites the ground it has
+    // actually crossed. Ease-in-out so it starts and settles gently.
+    if (this.zoneShrinkFrom > 0 && this.elapsed < this.zoneShrinkAt + ZONE_SHRINK_S) {
+      const k = Math.max(0, (this.elapsed - this.zoneShrinkAt) / ZONE_SHRINK_S);
+      const e = k * k * (3 - 2 * k);
+      return Math.round(this.zoneShrinkFrom + (R - this.zoneShrinkFrom) * e);
+    }
+    return R;
+  }
+  /** 🧱 the radius the wall is closing to (= zoneRadius() once it settles) */
+  zoneTargetRadius(): number {
     return this.M.zoneRadii[Math.min(this.zoneLevel, this.M.zoneRadii.length - 1)];
   }
+  /** 🧱 true while the wall is still sweeping inward */
+  zoneShrinking(): boolean {
+    return this.zoneShrinkFrom > 0 && this.elapsed < this.zoneShrinkAt + ZONE_SHRINK_S;
+  }
+  /** start the visible sweep from the CURRENT (possibly mid-sweep) radius */
+  private beginZoneSweep() {
+    this.zoneShrinkFrom = this.zoneLevel <= 1 ? this.M.wallR : this.zoneRadius();
+    this.zoneShrinkAt = this.elapsed;
+  }
+  zoneShrinkFrom = 0;
+  zoneShrinkAt = 0;
+  private zoneRumbleT = 0;
 
   /** 🌅 radius the wall will hold AFTER the coming dawn shrink (equals the
    *  current radius once the wall is at its tightest — night 7 — when dawn
@@ -4296,11 +4330,15 @@ export class GameEngine {
   private shrinkZone() {
     if (this.zoneLevel >= this.M.zoneRadii.length - 1) return;
     if (this.mp && !this.mpHost) return; // the wall word comes from the host
+    const fromR = this.zoneRadius();
     this.zoneLevel++;
+    this.zoneShrinkFrom = this.zoneLevel <= 1 ? this.M.wallR : fromR;
+    this.zoneShrinkAt = this.elapsed;
     this.zoneGraceT = ZONE_GRACE_S;
-    const R = this.zoneRadius();
+    const R = this.zoneTargetRadius();
     sfx.howl();
-    this.toast(`🧱 THE WALL CLOSED IN — safe ground is now ${R}u wide. Outside it, your life DRAINS away!`, "bad");
+    sfx.wallMove();
+    this.toast(`🧱 THE WALL IS CLOSING IN — it sweeps to ${R}u over the next ${ZONE_SHRINK_S}s. Get inside the ring!`, "bad");
     if (this.mp) this.netEmit?.({ t: "zone", level: this.zoneLevel, nightNo: this.nightNo });
   }
 
@@ -4310,6 +4348,11 @@ export class GameEngine {
    *  while you roam (it just can't kill you twice). Only the dead drift free. */
   private stepZone(dt: number) {
     this.zoneGraceT = Math.max(0, this.zoneGraceT - dt);
+    if (this.zoneShrinking() && !this.lost) {
+      this.zoneRumbleT -= dt;
+      const gap = Math.abs(Math.hypot(this.player.x, this.player.z) - this.zoneRadius());
+      if (this.zoneRumbleT <= 0 && gap < 90) { sfx.wallMove(Math.max(0.25, 1 - gap / 90)); this.zoneRumbleT = 2.6; }
+    }
     this.zoneToastCd = Math.max(0, this.zoneToastCd - dt);
     if (this.lost) { this.outsideWall = false; this.dawnLeft = 0; this.dawnOutside = false; return; }
     const R = this.zoneRadius();
@@ -4404,14 +4447,46 @@ export class GameEngine {
           break;
       }
     }
-    let target = 0.30; // high noon
-    if (this.phase === "dusk") target = 0.46 + (1 - Math.max(0, this.phaseT) / PHASE_DUSK_S) * 0.28; // sunset slide
-    else if (this.phase === "night") target = 0.80; // deep night
-    else if (this.phase === "dawn") target = 0.30 + (Math.max(0, this.phaseT) / PHASE_DAWN_S) * 0.44; // sunrise slide
+    // 🌅🌇 ONE FORWARD-MOVING SKY. The visual clock (0.25 sunrise · 0.5 noon ·
+    // 0.75 sunset · 0 midnight) now always ADVANCES with the story, so the sun
+    // crosses the sky east → west, sets, the moon rides the night and the sun
+    // comes back up in the EAST. The old targets parked the day at a fixed
+    // 0.30, jumped to near-noon at dusk, and played dawn as the sunset in
+    // REVERSE (0.74 → 0.30 in 9 s) — the transitions felt like a light switch.
+    let target = this.skyClockTarget();
     if (this.previewClockPinned) target = this.previewClockValue; // 🌗 ?clock= tour — the sky stays pinned
-    this.clock += (target - this.clock) * Math.min(1, dt * 2.4);
+    // ease along the SHORTEST way round the circle (the night wraps past 1 → 0)
+    const dc = ((target - this.clock + 1.5) % 1) - 0.5;
+    this.clock = (this.clock + dc * Math.min(1, dt * 2.4) + 1) % 1;
   }
 
+  /** 🌗 where the sky should be for the current story beat (0..1, circular).
+   *   day   0.27 → 0.70 morning → noon → late afternoon (last ~20 s = golden hour)
+   *   dusk  0.70 → 0.795 the sunset itself: sun touches the horizon at 0.75
+   *   night 0.795 → 1.205 moonlit dark; the final ~14 s start the blue hour
+   *   dawn  0.205 → 0.27 first light → the sun breaks the eastern horizon (0.25) */
+  private skyClockTarget(): number {
+    const ease = (x: number) => x * x * (3 - 2 * x);
+    const prog = (total: number) => Math.min(1, Math.max(0, 1 - Math.max(0, this.phaseT) / total));
+    let c: number;
+    switch (this.phase) {
+      case "day": {
+        // slow through midday, quicker into the golden hour at the end
+        const p = prog(PHASE_DAY_S);
+        c = 0.27 + 0.43 * (p < 0.8 ? p * 0.75 / 0.8 : 0.75 + (p - 0.8) / 0.2 * 0.25);
+        break;
+      }
+      case "dusk": c = 0.70 + 0.095 * ease(prog(PHASE_DUSK_S)); break;
+      case "night": {
+        const p = prog(PHASE_NIGHT_S);
+        // deep night holds most of it; the last stretch lifts toward first light
+        c = 0.795 + 0.41 * (p < 0.82 ? p * 0.8 / 0.82 : 0.8 + (p - 0.82) / 0.18 * 0.2);
+        break;
+      }
+      default: c = 0.205 + 0.065 * ease(prog(PHASE_DAWN_S)); // dawn
+    }
+    return c % 1;
+  }
   /** 🩸 the player's effective max hp — the dawn mercy caps every heal at this. */
   private maxHp(): number { return 100 * this.lifePct; }
 
@@ -4963,7 +5038,7 @@ export class GameEngine {
         if (bar && dist2(bar.x, bar.z, c.x, c.z) < 2.5 * 2.5) {
           bar.hp -= 26 * dt;
           if (Math.random() < dt * 2.5) {
-            sfx.smash();
+            if (dist2(bar.x, bar.z, p.x, p.z) < 50 * 50) sfx.smash();
             this.fxQueue.push({ type: "confetti", x: bar.x, y: 1.1, z: bar.z, hue: 0.08 });
           }
           if (bar.hp <= 0) this.destroyBuild(bar, "The beast smashed a barricade apart!");
@@ -4983,7 +5058,7 @@ export class GameEngine {
             // 🌐 maul the REAL player's avatar — their own client bleeds for it
             c.touchCd = HUNTER_TOUCH_CD;
             c.attackAnimT = 0.45;
-            sfx.scream();
+            if (dist2(c.x, c.z, p.x, p.z) < 50 * 50) sfx.scream(); // their own client screams for them
             this.netEmit?.({ t: "dmg", target: remoteVictim.slot, amount: HUNTER_DMG, x: c.x, z: c.z });
           } else if (victim >= 0 && td < 1.7 * 1.7) {
             c.touchCd = HUNTER_TOUCH_CD;
@@ -5418,7 +5493,7 @@ export class GameEngine {
           v.attackAnimT = 0.45; // the flinch
           v.fearT = 3.5; v.fearX = c.x; v.fearZ = c.z; // the victim bolts
           v.seek = null; v.job = null;
-          sfx.stab();
+          if (near) sfx.stab(); // only a scuffle within earshot is heard (it used to ring out map-wide)
           this.fxQueue.push({ type: "confetti", x: v.x, y: 1.2, z: v.z, hue: 0.98, kind: "blood" });
           if (v.hp <= 0) {
             // 🩸 a scuffle gone too far — that's MURDER, and the law reacts
@@ -5857,8 +5932,12 @@ export class GameEngine {
               if (this.rnd() < 0.4) this.toast(YELLS[Math.floor(this.rnd() * YELLS.length)], "bad");
             }
           }
-          sfx.bonk();
-          this.addShake(Math.min(0.45, 0.18 + eff * 0.02));
+          // heard and felt only near you (or when it's your bumper) — a far-off
+          // traffic accident used to thump and shake the camera map-wide
+          if (mv.you || dist2(b.x, b.z, p.x, p.z) < 40 * 40) {
+            sfx.bonk();
+            this.addShake(Math.min(0.45, 0.18 + eff * 0.02));
+          }
           this.fxQueue.push({ type: "confetti", x: b.x, y: 1.0, z: b.z, hue: 0.08, kind: "blood" });
           return alive;
         }
@@ -5925,7 +6004,7 @@ export class GameEngine {
           zb.vz = fz * Math.min(10, eff * 0.6) + (dz / d) * 2.2;
           zb.hp = (zb.hp ?? ZOMBIE_HP) - (CAR_PED_DMG + eff);
           zb.attackT = 0;
-          sfx.bonk();
+          if (mv.you || dist2(zb.x, zb.z, p.x, p.z) < 40 * 40) sfx.bonk(); // near you only
           this.fxQueue.push({ type: "confetti", x: zb.x, y: 1.0, z: zb.z, hue: 0.35, kind: "ichor" });
           if (zb.hp <= 0) {
             zb.dead = true; zb.deadT = 0;
@@ -6755,7 +6834,7 @@ export class GameEngine {
     this.tools.push(slot);
     this.pickupT = 1; // 🧰 the bend-down-and-grab clip fires from the renderer
     if (this.held < 0) this.held = this.tools.indexOf(slot); // first tool auto-equips
-    sfx.pickup();
+    sfx.grab();
     this.fxQueue.push({ type: "confetti", x, y: 1.2, z, hue: 0.08 });
     this.toast(`${def.emoji} ${def.name} picked up — ${def.tip}`, "good");
   }
@@ -6830,6 +6909,24 @@ export class GameEngine {
       : "🔥 Campfire built — beasts & zombies keep away from the flames (and it mends you by day)!", "good");
   }
 
+  /** 🥾 boots hit the ground at `impact` u/s: gentle hop = soft step, a real drop = dust, thud, shake — and past the safe speed it HURTS */
+  private onTouchdown(impact: number, x: number, z: number): void {
+    this.squashT = LAND_SQUASH_S;
+    const k = Math.max(0, Math.min(1, (impact - 6) / 24));
+    if (k < 0.2) { sfx.land(); return; }
+    sfx.landHard(k);
+    this.addShake(0.08 + k * 0.4);
+    this.fxQueue.push({ type: "confetti", x, y: this.M.terrain(x, z) + 0.2, z, hue: 0.6, kind: "dust", power: k });
+    if (impact > FALL_SAFE_VY && this.invulnT <= 0 && !this.lost && this.hp > 1) {
+      const dmg = (impact - FALL_SAFE_VY) * FALL_DMG_PER_U;
+      this.hp = Math.max(1, this.hp - dmg); // 🩹 a fall can't finish you — it leaves a sliver
+      this.hurtT = HURT_FLASH_S;
+      this.player.vx *= 0.2; this.player.vz *= 0.2; // the legs buckle — a stagger
+      sfx.hurt();
+      botBrain.record("taken");
+      this.toast(`💥 Hard landing! −${Math.round(dmg)} hp`, "bad");
+    }
+  }
   private destroyBuild(b: Build, msg: string) {
     const i = this.builds.indexOf(b);
     if (i >= 0) this.builds.splice(i, 1);
@@ -6997,6 +7094,76 @@ export class GameEngine {
   }
 
   /* ---------------- main update ---------------- */
+  /* 🔊 per-frame audio director: footsteps (walk / run, soft vs hard ground),
+   * exhausted panting, the car-engine loop, aircraft flyover drone and a "hurt"
+   * grunt on damage. One-shot event sounds live at their event sites. */
+  private stepT = 0;
+  private stepDist = 0;
+  private audPantT = 0;
+  private audLastHp = 100;
+  private audHurtCd = 0;
+  /** 🦘 is the player REALLY off the ground? Height above the support under the
+   *  boots (terrain or a standable roof/platform) — NOT above y = 0. Season
+   *  arenas roll from −5 to +4 u, so the old `y > 0.12` test read every hilltop,
+   *  graded road and snow drift as mid-air: the body froze in the jump pose
+   *  (legs tucked) and skated along the ground after the drop. */
+  playerAirborne(): boolean {
+    const p = this.player;
+    if (this.deploy) return this.deploy.phase !== "ship";
+    if (p.onGround) return false;
+    const ground = Math.max(this.M.terrain(p.x, p.z), standTopAt(this.world, p.x, p.z, p.y, 0.55));
+    return p.y - ground > 0.15;
+  }
+  /** 👣 what the boots are standing on — drives the footstep voice */
+  private surfaceAt(x: number, z: number, zone: Zone): "snow" | "ice" | "slush" | "dirt" | "hard" {
+    const M = this.M;
+    if (M.snow) {
+      if (M.roadSegs && roadEdgeDist(M.roadSegs, x, z) < 0.4) return "slush"; // ploughed, wet tarmac
+      return snowIceMask(x, z, M.terrain(x, z)) > 0.45 ? "ice" : "snow";
+    }
+    if (M.roadSegs) return roadEdgeDist(M.roadSegs, x, z) < 0.4 ? "hard" : "dirt";
+    return zone === "City" || zone === "Graveyard" ? (Math.hypot(x, z) > 150 ? "dirt" : "hard") : "dirt";
+  }
+  private stepAudio(dt: number, zone: Zone) {
+    const p = this.player;
+    this.audHurtCd = Math.max(0, this.audHurtCd - dt);
+    // 😣 damage grunt (edge-detected on HP loss, rate-limited)
+    if (this.hp < this.audLastHp - 0.5 && this.audHurtCd <= 0 && !this.lost) { sfx.hurt(); this.audHurtCd = 0.45; }
+    this.audLastHp = this.hp;
+    // ✈🪂 the drop: cabin drone aboard → slipstream in freefall → canopy breeze
+    setDropAudio(this.deploy && !this.personalPause ? this.deploy.phase : null,
+      this.deploy ? Math.min(1, Math.abs(this.deploy.vy) / FREEFALL_VMAX) : 0);
+    if (this.personalPause) { setPlaneLoop(0); return; }
+    // 🚗 engine loop while driving
+    if (this.drive) {
+      const top = VEHICLE_TOP[this.drive.t % VEHICLE_TOP.length] || 24;
+      setEngineLoop(Math.abs(this.drive.v) / top, Math.abs(this.drive.pedal));
+    } else if (!this.deploy && !this.ride && this.detainedT <= 0 && this.downT <= 0 && p.onGround) {
+      // 👟 footsteps — one step per stride of distance covered
+      const sp = Math.hypot(p.vx, p.vz);
+      if (sp > 0.8) {
+        const run = this.input.sprint && sp > 5;
+        this.stepDist += sp * dt;
+        const stride = run ? 2.3 : 1.55;
+        if (this.stepDist >= stride) {
+          this.stepDist -= stride;
+          sfx.step(run, this.surfaceAt(p.x, p.z, zone));
+        }
+      } else this.stepDist = 0;
+      // 😮💨 pant while exhausted and still moving
+      this.audPantT -= dt;
+      if (this.stamina <= 0.5 && sp > 0.5 && this.audPantT <= 0) { sfx.pant(); this.audPantT = 1.1; }
+    }
+    // ✈ aircraft overhead — nearest moving plane, 3D distance
+    let near = Infinity;
+    for (const pl of this.planes) {
+      if (pl.mode === "parked") continue;
+      const dx = pl.x - p.x, dz = pl.z - p.z, dy = pl.alt - p.y;
+      const d = Math.sqrt(dx * dx + dz * dz + dy * dy);
+      if (d < near) near = d;
+    }
+    setPlaneLoop(near < 170 ? 1 - near / 170 : 0);
+  }
   update(dt0: number) {
     if (!this.running) return;
     const dt = Math.min(0.05, dt0);
@@ -7034,9 +7201,13 @@ export class GameEngine {
     // fade to lone daytime chirps; silent the moment you leave the trees
     {
       const nf = nightFactor(this.clock);
-      const inJ = z === "Jungle" ? 0.72 : z === "Deep Jungle" ? 0.95 : 0;
+      // silent in the sky (the drop route crosses the outer ring, and the chorus
+      // used to swell up there and then trail into the landing) and on frozen
+      // snow maps, where crickets and cicadas have no business chirping
+      const inJ = this.deploy || this.M.snow ? 0 : z === "Jungle" ? 0.72 : z === "Deep Jungle" ? 0.95 : 0;
       setInsects(inJ === 0 ? 0 : Math.min(1.15, inJ + nf * 0.35 + (this.phase === "night" ? 0.12 : this.phase === "dusk" ? 0.08 : 0)));
     }
+    this.stepAudio(dt, z);
     // 🌲 THE JUNGLE AFTER DARK — a horror soundscape director. While YOU walk
     // the trees at night: owls hoot, something huge growls, twigs snap right
     // behind you, crows rasp, wolves answer each other. Step into the open and
@@ -7171,7 +7342,8 @@ export class GameEngine {
       p.vx = p.vz = 0;
     } else {
       this.invulnT = Math.max(0, this.invulnT - dt);
-      const prevY = p.y;
+      const prevAirT = p.airT;
+      const prevVy = p.vy; // 🥾 fall speed going INTO the step — the touchdown below scales its thud, dust and damage by it
       const prevJumps = p.jumps;
       const staminaBefore = this.stamina;
       p.stamina = this.stamina; // engine stamina is the single source of truth
@@ -7206,7 +7378,7 @@ export class GameEngine {
         const surf = Math.max(this.M.terrain(p.x, p.z), standTopAt(this.world, p.x, p.z, p.y, 0.02));
         if (p.y - surf > AUTO_CHUTE_MIN_H) {
           this.deploy = { phase: "chute", vy: p.vy, jumped: true };
-          sfx.bonk(); // the canopy snaps open
+          sfx.chute(); // the canopy snaps open
           this.toast("🪂 Chute open! Too high to land raw — gliding you down safe.", "good");
         }
       }
@@ -7225,7 +7397,9 @@ export class GameEngine {
         this.flipT = FLIP_S;
       }
       if (p.jumps !== prevJumps) this.jumpBufT = 0; // ⏱️ a jump fired — the banked tap is spent (one press = one attempt)
-      if (prevY > 0 && p.y === 0) { sfx.land(); this.squashT = LAND_SQUASH_S; }
+      // 🥾 touchdown = a real stretch of airtime just ended (works on any terrain
+      // height — the old `prevY > 0 && y === 0` only ever fired on flat y = 0)
+      if (prevAirT > 0.22 && p.onGround && p.airT === 0) this.onTouchdown(-prevVy, p.x, p.z);
       if (this.stamina <= 0.5 && !this.exhaustedAnnounced) {
         this.exhaustedAnnounced = true;
         this.toast("😮‍💨 Exhausted! Walk a little to catch your breath, or eat something.", "info");
@@ -7389,7 +7563,7 @@ export class GameEngine {
           v.respawnT = CASH_RESPAWN_S;
           this.money += MONEY_PER_PILE;
           this.points += POINTS_PICKUP;
-          sfx.pickup();
+          sfx.coin();
           // 🌐 someone else's world shouldn't still show this pile
           if (this.mp) this.netEmit?.({ t: "pickup", kind: "vote", id: v.id });
           this.toast(`💰 +$${MONEY_PER_PILE} — you have $${this.money}!`, "good");
@@ -7402,7 +7576,7 @@ export class GameEngine {
           this.loot.splice(i, 1);
           this.money += l.amt;
           this.points += POINTS_LOOT;
-          sfx.pickup();
+          sfx.coin();
           this.fxQueue.push({ type: "confetti", x: l.x, y: 1.1, z: l.z, hue: 0.13 });
           // 👮 purses belong to the living — swiping one in public is ROBBERY
           // (zombie hoards are monster treasure — those are fair game)
@@ -8834,6 +9008,7 @@ export class GameEngine {
       /* --- 🧱 THE WALL --- */
       zoneLevel: this.zoneLevel,
       zoneR: this.zoneRadius(),
+      zoneClosing: this.zoneShrinking(),
       outsideWall: this.outsideWall,
       /* --- 🌅 pre-dawn warning --- */
       dawnLeft: this.dawnLeft,
@@ -8952,11 +9127,14 @@ export class GameEngine {
     const lv = Math.max(0, Math.min(level, this.M.zoneRadii.length - 1));
     if (lv <= this.zoneLevel) return;
     const prev = this.zoneLevel;
+    this.beginZoneSweep(); // the sweep starts from wherever OUR wall is right now
     this.zoneLevel = lv;
+    if (prev === 0) this.zoneShrinkFrom = this.M.wallR;
     this.zoneGraceT = ZONE_GRACE_S; // fresh grace — nobody melts the instant the word lands
     this.zoneToastCd = 0;
-    const R = this.zoneRadius();
+    const R = this.zoneTargetRadius();
     sfx.howl();
+    sfx.wallMove();
     this.toast(prev === 0
       ? `🧱 THE WALL IS UP — safe ground is ${R}u wide. Outside it, your life DRAINS away!`
       : `🧱 THE WALL CLOSED IN — safe ground is now ${R}u wide. Outside it, your life DRAINS away!`, "bad");
