@@ -36,7 +36,7 @@ import { motion } from "framer-motion";
 import { io, type Socket } from "socket.io-client";
 import {
   ArrowLeft, Bell, BellOff, CalendarDays, Clock, Cloud, CloudOff, CloudUpload, Crown,
-  Eraser, Flag, Info, Maximize2, MessageSquare, Minimize2, MoreHorizontal, Pencil, Play, Send, Settings, ShieldCheck, Sparkles, Star,
+  Eraser, Flag, Info, Maximize2, MessageSquare, Minimize2, MoreHorizontal, MoreVertical, Pencil, Play, Send, Settings, ShieldCheck, Sparkles, Star,
   Users, UserX, X, Zap,
   type LucideIcon,
 } from "lucide-react";
@@ -118,6 +118,14 @@ function Panel({ children, className = "" }: { children: React.ReactNode; classN
  * mute). Deleted-by-admin lines vanish live via chat:delete. */
 
 interface ChatMsg { id: string; name: string; msg: string; ts: number }
+type ReportReason = "harassment" | "hate" | "threat" | "spam" | "other";
+const REPORT_REASONS: { id: ReportReason; label: string; hint: string }[] = [
+  { id: "harassment", label: "Bullying / harassment", hint: "Targeting or insulting someone" },
+  { id: "hate", label: "Hate speech / slurs", hint: "Racist, sexist or other hateful language" },
+  { id: "threat", label: "Threats", hint: "Threatening or encouraging self-harm" },
+  { id: "spam", label: "Spam", hint: "Flooding or advertising" },
+  { id: "other", label: "Something else", hint: "Anything else that breaks the rules" },
+];
 
 const CHAT_PORT = 3003;
 
@@ -202,6 +210,17 @@ function GlobalChatDock({ name, placement, stageEl, onFullChange }: {
   const [menuFor, setMenuFor] = useState<string | null>(null);
   const [reported, setReported] = useState<string[]>([]);
   const [manualName, setManualName] = useState("");
+  /* 👥 lobby roster (who is online / recently active), selection, per-user menu, report dialog */
+  const [roster, setRoster] = useState<{ online: string[]; recent: { name: string; ts: number }[] }>({ online: [], recent: [] });
+  const [selected, setSelected] = useState<string | null>(null);
+  const [onlyFrom, setOnlyFrom] = useState(false);
+  const [userMenu, setUserMenu] = useState<{ name: string; up: boolean } | null>(null);
+  const [showUsers, setShowUsers] = useState(false); // phones: the user list replaces the messages
+  const [userQuery, setUserQuery] = useState("");
+  const [reportDraft, setReportDraft] = useState<{ name: string; id?: string; msg?: string } | null>(null);
+  const [reportReason, setReportReason] = useState<ReportReason>("harassment");
+  const [reportNote, setReportNote] = useState("");
+  const [reportBusy, setReportBusy] = useState(false);
   const bellRef = useRef(true);
   const blockedRef = useRef<string[]>([]);
   /* scroll offset saved before a history prepend — restored after render */
@@ -212,7 +231,10 @@ function GlobalChatDock({ name, placement, stageEl, onFullChange }: {
   };
 
   /* keep the sender identity fresh for the unseen-badge check */
-  useEffect(() => { meRef.current = me; }, [me]);
+  useEffect(() => {
+    meRef.current = me;
+    if (socketRef.current?.connected) socketRef.current.emit("chat:hello", { name: me }); // renamed in Profile: refresh the list
+  }, [me]);
 
   /* restore the persisted chat prefs once (bell / timestamps / block list) */
   useEffect(() => {
@@ -239,37 +261,77 @@ function GlobalChatDock({ name, placement, stageEl, onFullChange }: {
     lsSet(CHAT_STAMPS_KEY, next ? "1" : "0");
     sfx.click();
   };
+  const sameName = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
+  const isBlockedName = (n: string) => blockedRef.current.some((b) => sameName(b, n));
   const blockUser = (who: string) => {
-    if (!who || who === "NightLine" || blockedRef.current.includes(who)) return;
+    if (!who || who === "NightLine" || sameName(who, meRef.current) || isBlockedName(who)) return;
     const next = [...blockedRef.current, who];
+    blockedRef.current = next; // sync: this render's user list must already see the block
     setBlocked(next);
     lsSet(CHAT_BLOCKED_KEY, JSON.stringify(next));
-    setChat((c) => c.filter((m) => m.name !== who)); // vanish instantly
+    setChat((c) => c.filter((m) => !sameName(m.name, who))); // vanish instantly
     setMenuFor(null);
-    pushNote(`You muted ${who} — their messages are hidden for you. Unmute any time in chat settings (gear).`, "block");
+    setUserMenu(null);
+    if (selected && sameName(selected, who)) setOnlyFrom(false);
+    pushNote(`You blocked ${who}. Their messages are hidden for you. Unblock them any time from the user list or chat settings.`, "block");
   };
-  /** 🚩 tell the relay about a bullying / abusive line — enough independent reports auto-mute the sender */
-  const reportUser = (m: ChatMsg) => {
-    const socket = socketRef.current;
-    if (!socket?.connected || reported.includes(m.id)) return;
-    socket.emit("chat:report", { id: m.id, name: m.name, msg: m.msg, by: meRef.current });
-    setReported((r) => [...r, m.id]);
-    setMenuFor(null);
+  const unblockUser = (who: string) => {
+    const next = blockedRef.current.filter((n) => !sameName(n, who));
+    blockedRef.current = next;
+    setBlocked(next);
+    lsSet(CHAT_BLOCKED_KEY, JSON.stringify(next));
+    setUserMenu(null);
     sfx.click();
-    pushNote(`Reported ${m.name} to the moderators. You can also mute them so you stop seeing their messages.`, "block");
+    pushNote(`${who} is unblocked. You will see their new messages again.`, "block");
+  };
+  /** 🚩 open the report dialog (reason + optional note). `m` = a specific line; without it the relay attaches the player's latest line. */
+  const openReport = (name: string, m?: ChatMsg) => {
+    if (!connected || !name || name === "NightLine" || sameName(name, meRef.current)) return;
+    setReportDraft({ name, id: m?.id, msg: m?.msg });
+    setReportReason("harassment");
+    setReportNote("");
+    setMenuFor(null);
+    setUserMenu(null);
+    sfx.click();
+  };
+  const submitReport = () => {
+    const socket = socketRef.current;
+    const d = reportDraft;
+    if (!socket?.connected || !d || reportBusy) return;
+    setReportBusy(true);
+    socket.emit(
+      "chat:report",
+      { id: d.id, name: d.name, by: meRef.current, reason: reportReason, note: reportNote.trim() },
+      (res?: { ok?: boolean; error?: string; dup?: boolean }) => {
+        setReportBusy(false);
+        setReportDraft(null);
+        if (res?.ok) {
+          if (d.id) setReported((r) => [...r, d.id as string]);
+          pushNote(
+            res.dup
+              ? `You already reported that message from ${d.name}.`
+              : `Report sent. The moderators will review ${d.name}. You can also block them so you stop seeing their messages.`,
+            "block",
+          );
+        } else {
+          pushNote(res?.error ?? "The report could not be sent. Try again.", "block");
+        }
+      },
+    );
+  };
+  const selectUser = (name: string) => {
+    sfx.click();
+    setSelected((cur) => (cur && sameName(cur, name) ? null : name));
+    setOnlyFrom(false);
+    setUserMenu(null);
+    setShowUsers(false); // phones: jump to the messages
   };
   const muteByName = () => {
     const who = manualName.trim().slice(0, 16);
-    if (!who || who.toLowerCase() === meRef.current.toLowerCase()) return;
+    if (!who || sameName(who, meRef.current)) return;
     blockUser(who);
     setManualName("");
   };
-  const unblockUser = (who: string) => {
-    setBlocked(blockedRef.current.filter((n) => n !== who));
-    lsSet(CHAT_BLOCKED_KEY, JSON.stringify(blockedRef.current.filter((n) => n !== who)));
-    sfx.click();
-  };
-
   /* 📜 page another 150-line batch out of the 7-day archive (server acks),
    * preserving the scroll position so the view doesn't jump */
   const loadOlder = () => {
@@ -282,7 +344,7 @@ function GlobalChatDock({ name, placement, stageEl, onFullChange }: {
       { before: chat[0]?.ts ?? Date.now() },
       (res: { ok?: boolean; messages?: ChatMsg[]; hasMore?: boolean }) => {
         setLoadingOlder(false);
-        const batch = (res?.messages ?? []).filter((m) => !blockedRef.current.includes(m.name));
+        const batch = (res?.messages ?? []).filter((m) => !isBlockedName(m.name));
         if (batch.length === 0) {
           setNoMoreOlder(true);
           prependRestoreRef.current = null;
@@ -305,19 +367,29 @@ function GlobalChatDock({ name, placement, stageEl, onFullChange }: {
     });
     socketRef.current = socket;
 
-    socket.on("connect", () => setConnected(true));
+    socket.on("connect", () => {
+      setConnected(true);
+      socket.emit("chat:hello", { name: meRef.current }); // appear in everyone's user list
+    });
+    socket.on("chat:roster", (r: { online?: unknown; recent?: unknown }) => {
+      const online = Array.isArray(r?.online) ? (r.online as unknown[]).filter((n): n is string => typeof n === "string").slice(0, 200) : [];
+      const recent = Array.isArray(r?.recent)
+        ? (r.recent as { name?: unknown; ts?: unknown }[]).filter((x) => typeof x?.name === "string").map((x) => ({ name: x.name as string, ts: Number(x.ts) || 0 })).slice(0, 60)
+        : [];
+      setRoster({ online, recent });
+    });
     socket.on("disconnect", () => setConnected(false));
 
     /* late joiner catch-up — stored history arrives pre-seen, no badge ping;
      * blocked souls are filtered out of the replay too */
     socket.on("chat:history", (msgs: ChatMsg[]) => {
-      setChat(msgs.filter((m) => !blockedRef.current.includes(m.name)).slice(-CHAT_VIEW_CAP));
+      setChat(msgs.filter((m) => !isBlockedName(m.name)).slice(-CHAT_VIEW_CAP));
       setUnread(0);
     });
 
     socket.on("chat:message", (m: ChatMsg) => {
       /* ⛔ blocked souls are invisible — their lines never render, never ring */
-      if (blockedRef.current.includes(m.name)) return;
+      if (isBlockedName(m.name)) return;
       setChat((c) => [...c.slice(-(CHAT_VIEW_CAP - 1)), m]);
       if (m.name !== meRef.current) {
         /* 🔔 incoming-message bell — every new line from another soul */
@@ -364,19 +436,34 @@ function GlobalChatDock({ name, placement, stageEl, onFullChange }: {
     return () => clearInterval(t);
   }, [muted]);
 
+  /* report dialog: Esc cancels */
+  useEffect(() => {
+    if (!reportDraft) return;
+    const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") { e.stopPropagation(); setReportDraft(null); } };
+    window.addEventListener("keydown", onKey, true);
+    return () => window.removeEventListener("keydown", onKey, true);
+  }, [reportDraft]);
+  /* a user-row menu closes on any outside click */
+  useEffect(() => {
+    if (!userMenu) return;
+    const onDown = (e: PointerEvent) => { if (!(e.target as Element | null)?.closest?.("[data-usermenu]")) setUserMenu(null); };
+    window.addEventListener("pointerdown", onDown, true);
+    return () => window.removeEventListener("pointerdown", onDown, true);
+  }, [userMenu]);
   /* Esc leaves the full-page chat (first the per-message menu) */
   useEffect(() => {
     if (!full) return;
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape") return;
+      if (e.key !== "Escape" || reportDraft) return;
       e.stopPropagation();
-      if (menuFor) setMenuFor(null);
+      if (userMenu) setUserMenu(null);
+      else if (menuFor) setMenuFor(null);
       else if (showSettings) setShowSettings(false);
       else setFull(false);
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [full, menuFor, showSettings]);
+  }, [full, menuFor, showSettings, userMenu, reportDraft]);
 
   /* keep the newest message in view while the panel is open — but after a
    * history prepend, restore the saved offset instead of jumping to bottom */
@@ -470,25 +557,25 @@ function GlobalChatDock({ name, placement, stageEl, onFullChange }: {
 
       <div className="rounded-md border border-white/10 bg-white/5 p-2">
         <div className="flex items-center gap-1.5 text-[10px] font-black uppercase tracking-wider text-orange-300/90">
-          <UserX size={12} /> Muted players ({blocked.length})
+          <UserX size={12} /> Blocked players ({blocked.length})
         </div>
         <p className="mt-1 text-[10px] font-bold leading-snug text-white/45">
-          Muted players can&apos;t be seen by you. Use ⋯ on any message to mute or report someone who is bullying or being abusive.
+          Blocked players can&apos;t be seen by you. Use ⋯ on a message, or ⋮ in the user list, to block or report someone who is bullying or being abusive.
         </p>
         <form onSubmit={(e) => { e.preventDefault(); muteByName(); }} className="mt-1.5 flex gap-1">
           <Input
             value={manualName}
             onChange={(e) => setManualName(e.target.value.slice(0, 16))}
-            placeholder="Mute by name…"
-            aria-label="Mute a player by name"
+            placeholder="Block by name…"
+            aria-label="Block a player by name"
             className="h-7 flex-1 border-white/15 bg-black/30 px-2 text-[11px] text-white placeholder:text-white/30"
           />
           <Button type="submit" size="sm" disabled={!manualName.trim()} className="h-7 bg-rose-600 px-2.5 text-[10px] font-black uppercase text-white hover:bg-rose-500">
-            Mute
+            Block
           </Button>
         </form>
         {blocked.length === 0 ? (
-          <p className="px-0.5 pt-1.5 text-[10px] font-bold text-white/35">Nobody muted.</p>
+          <p className="px-0.5 pt-1.5 text-[10px] font-bold text-white/35">Nobody blocked.</p>
         ) : (
           <div className="lobby-scroll mt-1.5 max-h-40 space-y-1 overflow-y-auto">
             {blocked.map((b) => (
@@ -496,10 +583,10 @@ function GlobalChatDock({ name, placement, stageEl, onFullChange }: {
                 <span className="truncate text-[11px] font-bold text-white/75">{b}</span>
                 <button
                   onClick={() => unblockUser(b)}
-                  aria-label={`Unmute ${b}`}
+                  aria-label={`Unblock ${b}`}
                   className="shrink-0 rounded px-1.5 py-0.5 text-[10px] font-black uppercase text-orange-300 transition-colors hover:bg-white/10 hover:text-orange-200"
                 >
-                  Unmute
+                  Unblock
                 </button>
               </div>
             ))}
@@ -525,9 +612,10 @@ function GlobalChatDock({ name, placement, stageEl, onFullChange }: {
     </div>
   );
   /** one message line with its ⋯ menu (mute / report) */
-  const renderMsg = (m: ChatMsg, i: number) => {
+  const renderMsg = (m: ChatMsg, i: number, list: ChatMsg[]) => {
     const mine = m.name === me;
-    const newDay = i === 0 || new Date(m.ts).toDateString() !== new Date(chat[i - 1].ts).toDateString();
+    const picked = !!selected && sameName(selected, m.name);
+    const newDay = i === 0 || new Date(m.ts).toDateString() !== new Date(list[i - 1].ts).toDateString();
     const actionable = !mine && m.name !== "NightLine";
     const isReported = reported.includes(m.id);
     return (
@@ -539,14 +627,14 @@ function GlobalChatDock({ name, placement, stageEl, onFullChange }: {
             <span className="h-px flex-1 bg-white/10" />
           </div>
         )}
-        <div className={`group relative rounded border border-white/10 bg-white/5 px-2.5 py-1.5 font-bold leading-snug text-white/80 ${full ? "text-[13px] pr-8" : "text-[11px] pr-7"}`}>
+        <div className={`group relative rounded border px-2.5 py-1.5 font-bold leading-snug text-white/80 ${picked ? "border-orange-400/60 bg-orange-500/10" : "border-white/10 bg-white/5"} ${full ? "text-[13px] pr-8" : "text-[11px] pr-7"}`}>
           <span className={m.name === "NightLine" ? "text-teal-300/90" : mine ? "text-yellow-300/90" : "text-orange-200/90"}>{m.name}:</span>{" "}
           {m.msg}
           {stamps && <span className="ml-1 text-[9px] font-bold text-white/30" aria-hidden>{chatTime(m.ts)}</span>}
           {actionable && (
             <button
               onClick={() => { sfx.click(); setMenuFor((v) => (v === m.id ? null : m.id)); }}
-              title={`Mute or report ${m.name}`}
+              title={`Block or report ${m.name}`}
               aria-label={`Options for ${m.name}'s message`}
               aria-expanded={menuFor === m.id}
               className="absolute right-0.5 top-0.5 rounded p-1 text-white/40 transition-colors hover:bg-white/10 hover:text-white"
@@ -560,10 +648,10 @@ function GlobalChatDock({ name, placement, stageEl, onFullChange }: {
                 onClick={() => { sfx.click(); blockUser(m.name); }}
                 className="flex items-center gap-1 rounded bg-rose-600/80 px-2 py-1 text-[10px] font-black uppercase text-white transition-colors hover:bg-rose-500"
               >
-                <UserX size={11} /> Mute {m.name}
+                <UserX size={11} /> Block {m.name}
               </button>
               <button
-                onClick={() => reportUser(m)}
+                onClick={() => openReport(m.name, m)}
                 disabled={isReported || !connected}
                 className="flex items-center gap-1 rounded bg-amber-500/80 px-2 py-1 text-[10px] font-black uppercase text-black transition-colors hover:bg-amber-400 disabled:opacity-50"
               >
@@ -578,6 +666,7 @@ function GlobalChatDock({ name, placement, stageEl, onFullChange }: {
       </div>
     );
   };
+  const visibleChat = onlyFrom && selected ? chat.filter((m) => sameName(m.name, selected)) : chat;
   const messagesBody = (
     <div
       ref={scrollRef}
@@ -601,7 +690,10 @@ function GlobalChatDock({ name, placement, stageEl, onFullChange }: {
         <p className="px-1 py-2 text-center text-[11px] font-bold text-white/40">{connected ? "Say hello to the night…" : "Lighting the relay…"}</p>
       ) : (
         <>
-          {chat.map(renderMsg)}
+          {visibleChat.length === 0 && chat.length > 0 && selected ? (
+            <p className="px-1 py-2 text-center text-[11px] font-bold text-white/40">No messages from {selected} in view yet.</p>
+          ) : null}
+          {visibleChat.map((m, i) => renderMsg(m, i, visibleChat))}
           {sysNotes.map((n) => (
             <div
               key={n.id}
@@ -650,6 +742,163 @@ function GlobalChatDock({ name, placement, stageEl, onFullChange }: {
       </Button>
     </form>
   );
+  /* ---------- 👥 user list (expanded chat, left side) ---------- */
+  const hue = (n: string) => { let h = 0; for (const c of n) h = (h * 31 + c.charCodeAt(0)) % 360; return h; };
+  type UserRow = { name: string; state: "me" | "online" | "recent" | "blocked" };
+  const q = userQuery.trim().toLowerCase();
+  const rows: UserRow[] = (() => {
+    const seen = new Set<string>();
+    const out: UserRow[] = [];
+    const add = (name: string, state: UserRow["state"]) => {
+      const k = name.toLowerCase();
+      if (!name || seen.has(k) || name === "NightLine") return;
+      if (q && !k.includes(q)) return;
+      seen.add(k);
+      out.push({ name, state });
+    };
+    if (!q || me.toLowerCase().includes(q)) add(me, "me");
+    for (const n of roster.online) add(n, "online");
+    for (const r of roster.recent) add(r.name, "recent");
+    for (const b of blocked) add(b, "blocked");
+    return out;
+  })();
+  const onlineRows = rows.filter((r) => r.state === "me" || r.state === "online");
+  const recentRows = rows.filter((r) => r.state === "recent");
+  const blockedOnlyRows = rows.filter((r) => r.state === "blocked");
+  const userRow = (r: UserRow, listEl: React.RefObject<HTMLDivElement | null>) => {
+    const mineRow = r.state === "me";
+    const isBlocked = !mineRow && isBlockedName(r.name);
+    const isSel = !!selected && sameName(selected, r.name);
+    const menuOpen = userMenu !== null && sameName(userMenu.name, r.name);
+    return (
+      <li key={r.name} className="group relative" data-usermenu>
+        <button
+          onClick={() => selectUser(r.name)}
+          aria-pressed={isSel}
+          title={mineRow ? "That's you" : `Select ${r.name}`}
+          className={`flex w-full items-center gap-2 rounded-md px-2 py-1.5 pr-8 text-left transition-colors ${
+            isSel ? "bg-orange-500/20 ring-1 ring-orange-400/50" : "hover:bg-white/5"
+          } ${r.state === "recent" || isBlocked ? "opacity-60 hover:opacity-100" : ""}`}
+        >
+          <span
+            aria-hidden
+            className="relative flex h-7 w-7 shrink-0 items-center justify-center rounded-full text-[11px] font-black text-white"
+            style={{ background: `hsl(${hue(r.name)} 55% 38%)` }}
+          >
+            {r.name.slice(0, 1).toUpperCase()}
+            {(r.state === "me" || r.state === "online") && (
+              <span className="absolute -bottom-0.5 -right-0.5 h-2.5 w-2.5 rounded-full bg-emerald-400 ring-2 ring-slate-950" />
+            )}
+          </span>
+          <span className="min-w-0 flex-1">
+            <span className="block truncate text-[12px] font-black text-white/90">
+              {r.name}{mineRow && <span className="ml-1 text-[9px] font-black uppercase text-yellow-300/90">you</span>}
+            </span>
+            <span className="block truncate text-[9px] font-bold uppercase tracking-wider text-white/35">
+              {isBlocked ? "blocked" : r.state === "recent" ? "recently active" : "online"}
+            </span>
+          </span>
+        </button>
+        {!mineRow && (
+          <button
+            onClick={(e) => {
+              sfx.click();
+              const btn = e.currentTarget.getBoundingClientRect();
+              const box = listEl.current?.getBoundingClientRect();
+              setUserMenu(menuOpen ? null : { name: r.name, up: !!box && box.bottom - btn.bottom < 150 });
+            }}
+            aria-label={`Options for ${r.name}`}
+            aria-haspopup="menu"
+            aria-expanded={menuOpen}
+            title="Block or report"
+            className={`absolute right-1 top-1/2 -translate-y-1/2 rounded p-1 text-white/60 transition-opacity hover:bg-white/10 hover:text-white focus:opacity-100 ${
+              menuOpen ? "opacity-100" : "opacity-0 group-hover:opacity-100 [@media(hover:none)]:opacity-100"
+            }`}
+          >
+            <MoreVertical size={15} />
+          </button>
+        )}
+        {menuOpen && !mineRow && (
+          <div
+            role="menu"
+            aria-label={`Actions for ${r.name}`}
+            className={`absolute right-1 z-40 w-48 rounded-md border border-white/15 bg-slate-950 p-1 shadow-2xl ${userMenu?.up ? "bottom-full mb-1" : "top-full mt-1"}`}
+          >
+            <button role="menuitem" onClick={() => selectUser(r.name)} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[11px] font-black text-white/80 hover:bg-white/10">
+              <MessageSquare size={13} /> {isSel ? "Deselect" : "Highlight messages"}
+            </button>
+            {isBlocked ? (
+              <button role="menuitem" onClick={() => unblockUser(r.name)} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[11px] font-black text-emerald-300 hover:bg-white/10">
+                <UserX size={13} /> Unblock {r.name}
+              </button>
+            ) : (
+              <button role="menuitem" onClick={() => blockUser(r.name)} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[11px] font-black text-rose-300 hover:bg-white/10">
+                <UserX size={13} /> Block {r.name}
+              </button>
+            )}
+            <button role="menuitem" onClick={() => openReport(r.name)} disabled={!connected} className="flex w-full items-center gap-2 rounded px-2 py-1.5 text-left text-[11px] font-black text-amber-300 hover:bg-white/10 disabled:opacity-40">
+              <Flag size={13} /> Report abuse…
+            </button>
+          </div>
+        )}
+      </li>
+    );
+  };
+  const userListRef = useRef<HTMLDivElement | null>(null);
+  const section = (title: string, list: UserRow[]) =>
+    list.length === 0 ? null : (
+      <div className="mb-2">
+        <div className="px-2 pb-1 text-[9px] font-black uppercase tracking-[0.2em] text-white/40">{title} ({list.length})</div>
+        <ul className="space-y-0.5">{list.map((r) => userRow(r, userListRef))}</ul>
+      </div>
+    );
+  const usersPane = (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="border-b border-white/10 p-2">
+        <Input
+          value={userQuery}
+          onChange={(e) => setUserQuery(e.target.value.slice(0, 16))}
+          placeholder="Find a player…"
+          aria-label="Find a player"
+          className="h-7 border-white/15 bg-black/30 px-2 text-[11px] text-white placeholder:text-white/30"
+        />
+      </div>
+      <div ref={userListRef} className="lobby-scroll min-h-0 flex-1 overflow-y-auto p-2">
+        {section("Online", onlineRows)}
+        {section("Recently active", recentRows)}
+        {section("Blocked", blockedOnlyRows)}
+        {rows.length === 0 && <p className="px-2 py-3 text-center text-[11px] font-bold text-white/35">No players match.</p>}
+      </div>
+    </div>
+  );
+  /** bar above the messages while a player is selected: block / unblock, report, filter */
+  const selectedBar = selected && (() => {
+    const isMe = sameName(selected, me);
+    const isBlocked = !isMe && isBlockedName(selected);
+    return (
+      <div className="flex flex-wrap items-center gap-1.5 border-b border-white/10 bg-orange-500/10 px-2.5 py-1.5 text-[11px] font-bold text-white/80">
+        <span className="min-w-0 truncate">Selected: <span className="font-black text-orange-200">{selected}</span></span>
+        <span className="ml-auto flex flex-wrap items-center gap-1">
+          <button
+            onClick={() => { sfx.click(); setOnlyFrom((v) => !v); }}
+            aria-pressed={onlyFrom}
+            className={`rounded px-2 py-0.5 text-[10px] font-black uppercase ${onlyFrom ? "bg-orange-500 text-white" : "bg-white/10 text-white/70 hover:bg-white/15"}`}
+          >
+            Only their messages
+          </button>
+          {!isMe && (isBlocked ? (
+            <button onClick={() => unblockUser(selected)} className="rounded bg-emerald-600/80 px-2 py-0.5 text-[10px] font-black uppercase text-white hover:bg-emerald-500">Unblock</button>
+          ) : (
+            <button onClick={() => blockUser(selected)} className="rounded bg-rose-600/80 px-2 py-0.5 text-[10px] font-black uppercase text-white hover:bg-rose-500">Block</button>
+          ))}
+          {!isMe && (
+            <button onClick={() => openReport(selected)} disabled={!connected} className="rounded bg-amber-500/90 px-2 py-0.5 text-[10px] font-black uppercase text-black hover:bg-amber-400 disabled:opacity-50">Report</button>
+          )}
+          <button onClick={() => { sfx.click(); setSelected(null); setOnlyFrom(false); }} aria-label="Clear selection" className="rounded p-0.5 text-white/60 hover:bg-white/10 hover:text-white"><X size={12} /></button>
+        </span>
+      </div>
+    );
+  })();
   const closeFull = () => { setFull(false); setMenuFor(null); };
 
   return (
@@ -725,6 +974,51 @@ function GlobalChatDock({ name, placement, stageEl, onFullChange }: {
         </motion.div>
       )}
 
+      {/* 🚩 report dialog — reason + optional note; goes to the cpanel Abuse Reports queue */}
+      {reportDraft && typeof document !== "undefined" && createPortal(
+        <div
+          className="fixed inset-0 z-[100] flex items-center justify-center bg-black/65 p-4"
+          onMouseDown={(e) => { if (e.target === e.currentTarget) setReportDraft(null); }}
+        >
+          <div role="dialog" aria-modal="true" aria-label={`Report ${reportDraft.name}`} className="w-full max-w-sm rounded-lg border border-white/15 bg-slate-950 p-4 shadow-2xl">
+            <div className="mb-2 flex items-center gap-2 text-sm font-black text-white">
+              <Flag size={15} className="text-amber-400" /> Report {reportDraft.name}
+            </div>
+            {reportDraft.msg ? (
+              <p className="mb-2 break-words rounded border border-white/10 bg-white/5 px-2 py-1.5 text-[11px] font-bold text-white/70">&ldquo;{reportDraft.msg}&rdquo;</p>
+            ) : (
+              <p className="mb-2 text-[11px] font-bold text-white/45">Their most recent message is attached as evidence.</p>
+            )}
+            <fieldset className="space-y-1">
+              <legend className="mb-1 text-[10px] font-black uppercase tracking-wider text-white/45">What is wrong?</legend>
+              {REPORT_REASONS.map((r) => (
+                <label key={r.id} className={`flex cursor-pointer items-start gap-2 rounded border px-2 py-1.5 ${reportReason === r.id ? "border-amber-400/60 bg-amber-400/10" : "border-white/10 hover:bg-white/5"}`}>
+                  <input type="radio" name="report-reason" checked={reportReason === r.id} onChange={() => setReportReason(r.id)} className="mt-0.5 accent-amber-400" />
+                  <span className="min-w-0">
+                    <span className="block text-[12px] font-black text-white/90">{r.label}</span>
+                    <span className="block text-[10px] font-bold text-white/40">{r.hint}</span>
+                  </span>
+                </label>
+              ))}
+            </fieldset>
+            <Input
+              value={reportNote}
+              onChange={(e) => setReportNote(e.target.value.slice(0, 120))}
+              placeholder="Add a note (optional)"
+              aria-label="Report note"
+              className="mt-2 h-8 border-white/15 bg-black/30 px-2 text-xs text-white placeholder:text-white/30"
+            />
+            <div className="mt-3 flex justify-end gap-2">
+              <Button type="button" variant="ghost" size="sm" onClick={() => setReportDraft(null)} className="text-white/70 hover:bg-white/10 hover:text-white">Cancel</Button>
+              <Button type="button" size="sm" onClick={submitReport} disabled={reportBusy || !connected} className="bg-amber-500 font-black text-black hover:bg-amber-400">
+                {reportBusy ? "Sending…" : "Send report"}
+              </Button>
+            </div>
+          </div>
+        </div>,
+        document.body,
+      )}
+
       {/* 🖥 expanded chat — a PAGE-style panel rendered into the lobby's centre stage (like the
           Battle Pass page): the top menu bar, the left Season/Suggested/Daily icons, this Chat
           icon and the play buttons all stay visible around it. */}
@@ -742,6 +1036,15 @@ function GlobalChatDock({ name, placement, stageEl, onFullChange }: {
               right={
                 <span className="flex items-center gap-3">
                   {onlinePill}
+                  <button
+                    onClick={() => { sfx.click(); setShowUsers((v) => !v); setShowSettings(false); }}
+                    aria-label={showUsers ? "Back to messages" : "Show players"}
+                    aria-pressed={showUsers}
+                    title="Players"
+                    className={`rounded p-0.5 transition-colors hover:bg-black/25 md:hidden ${showUsers ? "bg-black/35 text-white" : "text-white/85 hover:text-white"}`}
+                  >
+                    <Users size={15} />
+                  </button>
                   {settingsToggle}
                   <button onClick={() => { sfx.click(); closeFull(); }} aria-label="Back to the small chat" title="Back to the small chat (Esc)" className="rounded p-0.5 text-white/85 transition-colors hover:bg-black/25 hover:text-white">
                     <Minimize2 size={15} />
@@ -755,20 +1058,27 @@ function GlobalChatDock({ name, placement, stageEl, onFullChange }: {
               <span className="flex items-center gap-2"><MessageSquare size={13} /> Global chat</span>
             </Strip>
             <div className="flex min-h-0 flex-1 flex-col md:flex-row">
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+              {/* 👥 users: left side. Phones: shown instead of the messages via the Players button. */}
+              <aside
+                aria-label="Players"
+                className={`${showSettings ? "hidden lg:flex" : showUsers ? "flex" : "hidden md:flex"} min-h-0 w-full shrink-0 flex-col border-b border-white/10 md:w-60 md:border-b-0 md:border-r`}
+              >
+                {usersPane}
+              </aside>
+              {/* 💬 chat window: right side */}
+              <div className={`${showSettings ? "hidden lg:flex" : showUsers ? "hidden md:flex" : "flex"} min-h-0 min-w-0 flex-1 flex-col`}>
+                {selectedBar}
                 {messagesBody}
                 {restrictionBar}
                 {composer}
               </div>
-              {showSettings && (
-                <aside className="flex max-h-[45%] min-h-0 w-full shrink-0 flex-col border-t border-white/10 md:max-h-none md:w-80 md:border-l md:border-t-0">
-                  <div className="flex items-center justify-between border-b border-white/10 px-2.5 py-1.5">
-                    <span className="text-[10px] font-black uppercase tracking-[0.2em] text-orange-300/90">Chat settings</span>
-                    <button onClick={() => setShowSettings(false)} aria-label="Close chat settings" className="rounded p-0.5 text-white/60 hover:bg-white/10 hover:text-white"><X size={13} /></button>
-                  </div>
-                  {settingsBody}
-                </aside>
-              )}
+              <aside className={`${showSettings ? "flex" : "hidden"} max-h-full min-h-0 w-full shrink-0 flex-col border-t border-white/10 lg:w-80 lg:border-l lg:border-t-0`}>
+                <div className="flex items-center justify-between border-b border-white/10 px-2.5 py-1.5">
+                  <span className="text-[10px] font-black uppercase tracking-[0.2em] text-orange-300/90">Chat settings</span>
+                  <button onClick={() => setShowSettings(false)} aria-label="Close chat settings" className="rounded p-0.5 text-white/60 hover:bg-white/10 hover:text-white"><X size={13} /></button>
+                </div>
+                {settingsBody}
+              </aside>
             </div>
           </Panel>
         </motion.div>,

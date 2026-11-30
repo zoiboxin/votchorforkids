@@ -8,6 +8,9 @@ import type {
   OkData,
   PlayerActionPayload,
   PlayersData,
+  ReportsData,
+  ReportsSummary,
+  ResolveReportsPayload,
   SeasonsData,
   StatsData,
   WordAction,
@@ -154,6 +157,16 @@ export const api = {
       body: JSON.stringify({ word }),
     }),
 
+  getReports: (status: "open" | "resolved" | "all" = "open"): Promise<ReportsData> =>
+    request<ReportsData>(`/api/admin/reports?status=${status}`),
+  /** cheap counters for the live sidebar badge */
+  getReportsSummary: (): Promise<ReportsSummary> =>
+    request<ReportsSummary>("/api/admin/reports?summary=1"),
+  resolveReports: (payload: ResolveReportsPayload): Promise<OkData & { changed: number }> =>
+    request<OkData & { changed: number }>("/api/admin/reports", {
+      method: "POST",
+      body: JSON.stringify(payload),
+    }),
   chatMod: (payload: ChatModPayload): Promise<OkData> =>
     request<OkData>("/api/admin/chatmod", {
       method: "POST",

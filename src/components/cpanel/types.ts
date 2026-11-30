@@ -6,6 +6,7 @@ export type SectionId =
   | "seasons"
   | "players"
   | "chat"
+  | "reports"
   | "words"
   | "settings";
 
@@ -184,4 +185,45 @@ export interface ChatModPayload {
   hours?: number;
   reason?: string;
   message?: string;
+}
+
+// ---- abuse reports (filed by players from the lobby chat) ----
+export type ReportReason = "harassment" | "hate" | "threat" | "spam" | "other";
+export type ReportStatus = "open" | "resolved";
+export interface ReportItem {
+  rid: number; // stable row id — used to resolve individual reports
+  id: string; // the reported chat message id
+  reporter: string | null;
+  target: string;
+  msg: string; // the reported line, kept even if the message is later deleted
+  ts: number; // epoch ms
+  reason: ReportReason | null;
+  note: string | null;
+  status: ReportStatus;
+  resolution: "dismissed" | "actioned" | null;
+  resolvedAt: number | null;
+}
+export interface ReportGroup {
+  target: string;
+  open: number;
+  reporters: number; // distinct reporters
+  lastTs: number;
+  reasons: Partial<Record<ReportReason, number>>;
+  muted: boolean;
+  banned: boolean;
+  reports: ReportItem[];
+}
+export interface ReportsData extends OkData {
+  open: number;
+  groups: ReportGroup[];
+}
+export interface ReportsSummary extends OkData {
+  open: number;
+  targets: number;
+  latest: number; // epoch ms of the newest open report
+}
+export interface ResolveReportsPayload {
+  target?: string;
+  rids?: number[];
+  resolution: "dismissed" | "actioned";
 }

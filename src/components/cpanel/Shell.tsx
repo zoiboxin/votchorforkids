@@ -4,6 +4,7 @@ import * as React from "react";
 import {
   CalendarRange,
   ExternalLink,
+  Flag,
   LayoutDashboard,
   LogOut,
   MessagesSquare,
@@ -62,6 +63,13 @@ export const NAV_ITEMS: NavItem[] = [
     subtitle: "NightLine live feed — review, delete and broadcast",
   },
   {
+    id: "reports",
+    label: "Abuse Reports",
+    icon: Flag,
+    title: "Abuse Reports",
+    subtitle: "Players reported from the lobby chat — review the evidence, then mute, ban or dismiss",
+  },
+  {
     id: "words",
     label: "Word Filter",
     icon: ShieldBan,
@@ -97,6 +105,8 @@ interface ShellProps {
   onRefresh: () => void;
   online: number | null;
   relayOk: boolean | null;
+  /** open abuse reports — live count shown as a badge on the Abuse Reports tab */
+  reportsOpen?: number | null;
   children: React.ReactNode;
 }
 
@@ -108,6 +118,7 @@ export function Shell({
   onRefresh,
   online,
   relayOk,
+  reportsOpen,
   children,
 }: ShellProps) {
   const isLg = useIsLg();
@@ -182,6 +193,17 @@ export function Shell({
                   >
                     <Icon className="size-4 shrink-0" aria-hidden="true" />
                     {!collapsed && <span className="truncate">{item.label}</span>}
+                    {item.id === "reports" && !!reportsOpen && (
+                      <span
+                        aria-label={`${reportsOpen} open reports`}
+                        className={cn(
+                          "flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white",
+                          collapsed ? "absolute -right-0.5 -top-0.5" : "ml-auto"
+                        )}
+                      >
+                        {reportsOpen > 99 ? "99+" : reportsOpen}
+                      </span>
+                    )}
                     {isActive && (
                       <span
                         aria-hidden="true"
@@ -355,6 +377,11 @@ export function Shell({
                 >
                   <Icon className="size-3.5" aria-hidden="true" />
                   {item.label}
+                  {item.id === "reports" && !!reportsOpen && (
+                    <span className="flex h-4 min-w-4 items-center justify-center rounded-full bg-rose-500 px-1 text-[10px] font-bold text-white">
+                      {reportsOpen > 99 ? "99+" : reportsOpen}
+                    </span>
+                  )}
                 </button>
               );
             })}
