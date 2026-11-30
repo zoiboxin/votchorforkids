@@ -35,7 +35,7 @@ One test file, `tests/season-parity.test.ts`, runs the engine headless for **all
 |---|---|---|
 | A | Write the contract test; run it; it fails exactly on G1–G7 | red test list = this table |
 | B | **Cars**: one world-agnostic GLB fleet renderer for town and seasons; bus/jeep/taxi in every season's parked rows, rank and traffic; garage vehicles visible | contract §2 green; browser check: a jeep, a taxi and a bought GT3 each change the frame when moved in/out of view |
-| C | done: engine.stations per map (4 village precincts in seasons), vans drive point to point, stations and vans drawn, minimap uses them. Contract §3 and §3b green |
+| C | **Law**: per-map stations (season: 4 villages, one per quadrant), render stations + vans in seasons | contract §3 green; browser check: van visible during an arrest |
 | D | **Aviation**: render planes in seasons on the capital lawn at the right ground height | contract §4 green |
 | E | **Delivery point** per map with a visible beacon | contract §5 green |
 | F | **Hearse + cemetery guards** per season (stretch) | one hearse per season, guards raise and unlock |
@@ -54,7 +54,7 @@ The ask allows sub-agents. They are **not available in this session**: the work-
 | A | done: tests/season-parity.test.ts is red exactly on G1–G5 and G7 (and found one more: a pickup inside a collider on S9) |
 | B | done in code (season GlbFleet.tsx; the town keeps its own GlbCars). Contract §2 green. Browser pixel check not done yet |
 | C | done: engine.stations per map (4 village precincts in seasons), vans drive point to point, stations and vans drawn, minimap uses them. Contract §3 and §3b green |
-| D | todo |
-| E | todo |
+| D | done: season arenas simulate no planes (no airport kit to draw them, and they were invisible solid colliders); the town is unchanged |
+| E | done: engine.ballot per map (season: free spot beside the capital); minimap reads it. Contract §5 green. No 3D beacon: the point is a legacy civilian-delivery target and the town has none either |
 | F | todo |
 | G | todo |

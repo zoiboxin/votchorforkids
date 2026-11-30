@@ -269,7 +269,7 @@ function drawWorldMap(c: CanvasRenderingContext2D, S: number, engine: GameEngine
   // ballot (big map only — the mini stays clean)
   if (!mini && !sm) {
     c.fillStyle = "#f7c948";
-    c.beginPath(); c.arc(S / 2, S / 2 - 170 * K, 2.6 * U, 0, 6.3); c.fill();
+    c.beginPath(); c.arc(S / 2 + engine.ballot.x * K, S / 2 + engine.ballot.z * K, 2.6 * U, 0, 6.3); c.fill();
   }
   // police stations — white squares with a navy badge (lobby map only)
   for (const st of engine.stations) {

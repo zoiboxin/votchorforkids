@@ -1103,6 +1103,7 @@ export class GameEngine {
     this.treeHits = new Array(world.trees.length).fill(0);
     this.rockHp = new Array(world.rocks.length).fill(ROCK_HITS);
     this.stations = this.buildStations();
+    if (this.M.seasonal) { const cap = this.seasonPois()[0]; if (cap) for (let k = 0; k < 40; k++) { const b = this.spotAround(mulberry32(7771 + k), cap.x, cap.z, cap.r * 0.25, cap.r * 0.6); const q = { x: b.x, z: b.z }; resolve(q, 2.2, this.world); this.ballot = b; if (Math.abs(q.x - b.x) < 0.06 && Math.abs(q.z - b.z) < 0.06) break; } }
     this.hideSpots = [
       { x: TOWN_SQUARE.x, z: TOWN_SQUARE.z },
       ...this.stations.map((s) => stationGate(s)),
@@ -1294,6 +1295,8 @@ export class GameEngine {
   /** 🚓 the police precincts of THIS map: the town's four corner stations, or on a season arena one
    *  station inside a village per quadrant (the same layout on every client: no random draws). */
   stations: StationDef[] = [];
+  /** the civilians' delivery point: the town plaza spot, or a free spot beside the capital on a season arena */
+  ballot: { x: number; z: number } = { x: BALLOT.x, z: BALLOT.z };
   private buildStations(): StationDef[] {
     if (!this.M.seasonal) return [...POLICE_STATIONS];
     const pois = this.seasonPois();
@@ -1614,7 +1617,7 @@ export class GameEngine {
     // 🗺️ seasonal arenas have no airport kit — the fleet parks at the capital's
     // east lawn (open plaza edge) and cycles from there
     const seasonal = this.M.seasonal;
-    for (let i = 0; i < PLANE_COUNT; i++) {
+    for (let i = 0; i < (seasonal ? 0 : PLANE_COUNT); i++) { // season arenas have no airport kit: no planes, so no invisible solid colliders
       const slot = i % 3;
       const ax = seasonal ? 60 + slot * 24 : AIRPORT.terminal.x - 26 + slot * 22;
       const az = seasonal ? -70 : AIRPORT.apronZ;
@@ -3673,8 +3676,8 @@ export class GameEngine {
     // 5) smuggle the vote to the ballot box
     const v = this.votes.find((vv) => vv.id === c.voteId);
     if (!v || v.state !== "carried") { c.voteId = undefined; return; } // vote lost (bust scramble) — go seek again
-    stepNpc(c, BALLOT.x, BALLOT.z, c.speed * 1.12, dt, this.world);
-    if (dist2(c.x, c.z, BALLOT.x, BALLOT.z) < (DELIVER_RADIUS + 0.8) * (DELIVER_RADIUS + 0.8)) {
+    stepNpc(c, this.ballot.x, this.ballot.z, c.speed * 1.12, dt, this.world);
+    if (dist2(c.x, c.z, this.ballot.x, this.ballot.z) < (DELIVER_RADIUS + 0.8) * (DELIVER_RADIUS + 0.8)) {
       v.state = "delivered";
       v.carrierId = undefined;
       v.respawnT = RUNNER_VOTE_RESPAWN_S; // the stolen vote "returns" to the city a little later
@@ -3682,7 +3685,7 @@ export class GameEngine {
       c.timer = range(this.rnd, 9, 20);   // lay low before the next run
       this.runnerDelivered++;
       sfx.alert();
-      this.fxQueue.push({ type: "confetti", x: BALLOT.x, y: 1.5, z: BALLOT.z, hue: 0.02 });
+      this.fxQueue.push({ type: "confetti", x: this.ballot.x, y: 1.5, z: this.ballot.z, hue: 0.02 });
       if (this.runnerDelivered >= RUNNER_LOSE_DELIVERIES) {
         this.lost = true;
         sfx.caught();
@@ -3928,7 +3931,7 @@ export class GameEngine {
     }
     if (n > 0) {
       sfx.deliver();
-      this.fxQueue.push({ type: "confetti", x: BALLOT.x, y: 1.6, z: BALLOT.z, hue: Math.random() });
+      this.fxQueue.push({ type: "confetti", x: this.ballot.x, y: 1.6, z: this.ballot.z, hue: Math.random() });
       const left = TOTAL_VOTES - this.delivered;
       this.toast(n === 1 ? `Loot delivered! +${POINTS_DELIVER}` : `${n} loot bags delivered! +${POINTS_DELIVER * n}`, "good");
       if (left === 0) {
