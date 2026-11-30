@@ -418,6 +418,7 @@ export const emptyHud: HudData = {
   attackReady: true, clue: null,
   /* --- 🧱 THE WALL + 🌅 pre-dawn warning --- */
   zoneLevel: 0, zoneR: 712, outsideWall: false, dawnLeft: 0, dawnOutside: false, dawnR: 430,
+  zoneEta: -1, zoneSweeping: false, zoneGuideDist: 0, zoneGuideAng: 0, zoneFinal: false, zoneOutDist: 0,
   spec: { on: false, name: "" },
   mp: false, mpCode: "", mpHost: false, mpPing: 0, netPlayers: [], remotesAlive: 0,
   deploy: null, deployPath: null,

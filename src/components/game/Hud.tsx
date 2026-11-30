@@ -212,35 +212,57 @@ function drawWorldMap(c: CanvasRenderingContext2D, S: number, engine: GameEngine
     for (const p of MAP_POIS) c.fillText(p.label, S / 2 + p.x * K, S / 2 + (p.z + p.ly) * K);
   }
   } // 🗺️ end town-island terrain paint
-  // 🧱 THE WALL — the shrinking safe zone. Every map (mini & big) shows it:
-  // the ground beyond the wall dims red, the boundary glows teal (red when
-  // YOU are caught outside it).
-  if (engine.zoneLevel > 0) {
-    const zR = engine.zoneRadius();
-    const outside = Math.hypot(engine.player.x, engine.player.z) > zR;
-    c.save();
-    c.beginPath();
-    c.rect(0, 0, S, S);
-    c.arc(S / 2, S / 2, zR * K, 0, 6.3, true); // counter-clockwise → hole in the rect
-    c.fillStyle = outside ? "rgba(255,64,54,0.16)" : "rgba(10,16,20,0.34)";
-    c.fill();
-    c.restore();
-    c.beginPath();
-    c.arc(S / 2, S / 2, zR * K, 0, 6.3);
-    c.strokeStyle = outside ? "#ff5a4d" : "#38e0c8";
-    c.lineWidth = Math.max(1.4, 1.6 * U);
-    c.stroke();
-    // 🌅 the SUNRISE ring — while dawn approaches, the map also draws the
-    // tighter circle the wall will slam down at sunrise (amber dashed): the
-    // "run THAT way" target is visible on the map, not just in the feed
-    if (engine.dawnLeft > 0 && engine.dawnOutside) {
-      c.setLineDash([5, 4]);
+  // 🧱 THE ZONE, PUBG style. Every map (mini & big) shows two circles:
+  //   BLUE  = the wall as it is right now: ground beyond it burns (shaded blue, red when YOU are out there)
+  //   WHITE = the NEXT safe zone: where the wall is heading. Known from the first second, with a line
+  //           from you to its centre so "which way?" is never a guess.
+  {
+    const zc = engine.zoneCircle();
+    const white = engine.zoneWhite();
+    const pxp = S / 2 + engine.player.x * K, pzp = S / 2 + engine.player.z * K;
+    const outside = Math.hypot(engine.player.x - zc.x, engine.player.z - zc.z) > zc.r;
+    if (engine.zoneLevel > 0) {
+      const cx = S / 2 + zc.x * K, cz = S / 2 + zc.z * K;
+      c.save();
       c.beginPath();
-      c.arc(S / 2, S / 2, engine.dawnWallRadius() * K, 0, 6.3);
-      c.strokeStyle = "#fbbf24";
-      c.lineWidth = Math.max(1.2, 1.5 * U);
+      c.rect(0, 0, S, S);
+      c.arc(cx, cz, zc.r * K, 0, 6.3, true); // counter-clockwise → hole in the rect
+      c.fillStyle = outside ? "rgba(255,64,54,0.18)" : "rgba(36,84,214,0.32)";
+      c.fill();
+      c.restore();
+      c.beginPath();
+      c.arc(cx, cz, zc.r * K, 0, 6.3);
+      c.strokeStyle = outside ? "#ff5a4d" : "#4aa3ff";
+      c.lineWidth = Math.max(1.6, 1.9 * U);
       c.stroke();
-      c.setLineDash([]);
+    }
+    if (white) {
+      const wx = S / 2 + white.x * K, wz = S / 2 + white.z * K;
+      const inWhite = Math.hypot(engine.player.x - white.x, engine.player.z - white.z) <= white.r;
+      // the line from you to the centre of the safe zone (hidden once you are inside it)
+      if (!inWhite) {
+        c.save();
+        c.setLineDash([5, 4]);
+        c.beginPath();
+        c.moveTo(pxp, pzp);
+        c.lineTo(wx, wz);
+        c.strokeStyle = "rgba(255,255,255,0.8)";
+        c.lineWidth = Math.max(1, 1.2 * U);
+        c.stroke();
+        c.restore();
+      }
+      c.beginPath();
+      c.arc(wx, wz, white.r * K, 0, 6.3);
+      c.fillStyle = "rgba(255,255,255,0.07)";
+      c.fill();
+      c.strokeStyle = "#ffffff";
+      c.lineWidth = Math.max(1.6, 2 * U);
+      c.stroke();
+      // a small centre mark so the target reads at a glance
+      c.beginPath();
+      c.arc(wx, wz, Math.max(1.5, 1.8 * U), 0, 6.3);
+      c.fillStyle = "#ffffff";
+      c.fill();
     }
   }
   // (the city museum badge now comes from MAP_POIS — the old bare amber rect is gone)
@@ -771,26 +793,59 @@ function NightStrip() {
           🌅 {dawnR}u
         </span>
       )}
-      {/* 🧱 THE WALL — live safe-zone chip (hidden before the first dawn) */}
-      {zoneLevel > 0 && (
-        <span
-          title={outsideWall ? `You are OUTSIDE the wall — ${zoneR}u safe circle, health draining!` : `The wall holds a ${zoneR}u circle — stay inside it!`}
-          aria-label={outsideWall ? "Outside the wall, health draining" : `Safe zone radius ${zoneR}`}
-          className={`rounded-full border px-2 py-1 text-[10px] font-black tabular-nums backdrop-blur-md ${
-            outsideWall
-              ? "animate-pulse border-rose-400/80 bg-rose-600/70 text-white shadow-[0_0_14px_rgba(244,63,94,0.65)]"
-              : zoneClosing
-                ? "animate-pulse border-amber-300/70 bg-amber-900/60 text-amber-100"
-                : "border-teal-300/40 bg-teal-950/60 text-teal-200"
-          }`}
-        >
-          {outsideWall ? "☢️ OUT!" : zoneClosing ? `🧱 ▼ ${zoneR}u closing` : `🧱 ${zoneR}u`}
-        </span>
-      )}
+      {/* 📍 THE ZONE — live countdown to the next shrink + distance and a pointer to the WHITE circle */}
+      <ZoneChip />
     </div>
   );
 }
 
+/** ⏱ PUBG-style zone chip: counts down to the next shrink and points at the white (next safe) circle */
+function ZoneChip() {
+  const zoneLevel = useGame((s) => s.hud.zoneLevel);
+  const zoneEta = useGame((s) => s.hud.zoneEta);
+  const sweeping = useGame((s) => s.hud.zoneSweeping);
+  const outside = useGame((s) => s.hud.outsideWall);
+  const dist = useGame((s) => s.hud.zoneGuideDist);
+  const ang = useGame((s) => s.hud.zoneGuideAng);
+  const final = useGame((s) => s.hud.zoneFinal);
+  const outDist = useGame((s) => s.hud.zoneOutDist);
+  const lobbyRoam = useGame((s) => s.lobbyRoam);
+  if (lobbyRoam) return null;
+  const secs = Math.max(0, Math.ceil(zoneEta));
+  const clock = `${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, "0")}`;
+  const away = Math.round(dist);
+  const arrow = away > 6;
+  let text: string, tone: string, tip: string;
+  if (outside) {
+    text = `☢ OUT · ${Math.round(outDist)}u`;
+    tone = "animate-pulse border-rose-400/80 bg-rose-600/70 text-white shadow-[0_0_14px_rgba(244,63,94,0.65)]";
+    tip = `You are OUTSIDE the safe zone and losing health. Safe ground is ${Math.round(outDist)}u away; the white circle is the next safe zone.`;
+  } else if (sweeping) {
+    text = `▼ CLOSING ${clock}`;
+    tone = "animate-pulse border-sky-300/80 bg-sky-800/70 text-sky-50 shadow-[0_0_14px_rgba(56,189,248,0.5)]";
+    tip = `The blue wall is closing toward the white circle: it stops in ${clock}. ${away > 0 ? `The white circle is ${away}u away.` : "You are inside it."}`;
+  } else if (final) {
+    text = "◯ FINAL ZONE";
+    tone = "border-white/50 bg-slate-900/70 text-white";
+    tip = "The wall has reached its final circle. Stay inside it.";
+  } else {
+    text = `◯ ZONE ${clock}`;
+    tone = away > 0 ? "border-sky-300/50 bg-slate-900/70 text-sky-100" : "border-white/45 bg-slate-900/70 text-white";
+    tip = `The blue wall starts closing in ${clock}. The WHITE circle on your map is the next safe zone${away > 0 ? ` (${away}u away).` : ". You are inside it."}`;
+  }
+  return (
+    <span
+      title={tip}
+      aria-label={tip}
+      className={`flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-[10px] font-black tabular-nums backdrop-blur-md ${tone}`}
+    >
+      {zoneLevel >= 0 && <span>{text}</span>}
+      {arrow && (
+        <span aria-hidden className="inline-block text-[12px] leading-none" style={{ transform: `rotate(${ang}rad)` }}>▲</span>
+      )}
+    </span>
+  );
+}
 /* ------------- floating +health / +energy chips after eating (1.6s) ------------- */
 function GainFlash() {
   const gain = useGame((s) => s.hud.gain);
@@ -1478,9 +1533,10 @@ function PauseMenu({ engine, onQuit }: { engine: GameEngine; onQuit: () => void 
     const log = engine.pauseLog;
     // 🧱 where you stand RIGHT NOW — the wall kept shrinking while you were away,
     // so the spot you paused at may be draining death ground by now
-    const wallD = Math.hypot(engine.player.x, engine.player.z);
+    const zcp = engine.zoneCircle();
+    const wallD = Math.hypot(engine.player.x - zcp.x, engine.player.z - zcp.z);
     const wallOut = engine.outsideWall && !engine.lost && !engine.won;
-    const wallOver = Math.max(0, Math.round(wallD - engine.zoneRadius()));
+    const wallOver = Math.max(0, Math.round(wallD - zcp.r));
     const finished = engine.won && !engine.lost;
     const chips: { t: string; c: string }[] = [
       { t: hud.phase === "night" ? `🌙 Night ${hud.nightNo}/${NIGHTS_TOTAL}` : `☀️ Day ${hud.nightNo}/${NIGHTS_TOTAL}`, c: "text-amber-200" },
@@ -1490,11 +1546,11 @@ function PauseMenu({ engine, onQuit }: { engine: GameEngine; onQuit: () => void 
       { t: `💰 $${hud.money}`, c: "text-emerald-200" },
       // 🧱 the safe-zone verdict chip — red when your body stands in death ground
       wallOut
-        ? { t: "☢️ OUTSIDE the wall", c: "text-rose-300" }
-        : { t: `🧱 inside the wall · ${engine.zoneRadius()}u`, c: "text-teal-200" },
+        ? { t: "☢️ OUTSIDE the safe zone", c: "text-rose-300" }
+        : { t: `🧱 inside the safe zone · ${engine.zoneRadius()}u`, c: "text-sky-200" },
       // 🌅 the sunrise verdict — dawn is close and the coming wall would catch you
       ...(engine.dawnLeft > 0 && engine.dawnOutside
-        ? [{ t: `🌅 sunrise shrinks the wall to ${engine.dawnWallRadius()}u — you'd be OUTSIDE`, c: "text-amber-300" }]
+        ? [{ t: `🌅 sunrise closes the wall on the white circle — you'd be OUTSIDE`, c: "text-amber-300" }]
         : []),
     ];
     return (
@@ -1535,7 +1591,7 @@ function PauseMenu({ engine, onQuit }: { engine: GameEngine; onQuit: () => void 
           {/* 🧱 resumed OUTSIDE the shrinking wall? say it LOUD before anything else */}
           {wallOut && (
             <div className="mb-3 rounded-2xl border border-rose-400/50 bg-rose-500/15 px-3 py-2.5 text-center text-xs font-black text-rose-200" role="alert" aria-label="outside the safe zone warning">
-              ☢️ You are OUTSIDE THE WALL — your life is DRAINING {engine.zoneDrainNow().toFixed(1)} hp/s!
+              ☢️ You are OUTSIDE THE SAFE ZONE — your life is DRAINING {engine.zoneDrainNow().toFixed(1)} hp/s!
               <br />Safety is <b>{wallOver}u</b> back toward the circle — run the moment you resume.
             </div>
           )}
@@ -1623,7 +1679,7 @@ function PauseMenu({ engine, onQuit }: { engine: GameEngine; onQuit: () => void 
         {/* 🧱 live drain warning — pausing inside death ground still burns you */}
         {engine.outsideWall && !engine.lost && !engine.won && (
           <div className="mb-3 rounded-2xl border border-rose-400/40 bg-rose-500/15 px-3 py-2 text-center text-xs font-black text-rose-200" role="alert">
-            ☢️ Your body is OUTSIDE THE WALL — {engine.zoneDrainNow().toFixed(1)} hp/s drain while you stand here! Resume and run {Math.max(0, Math.round(Math.hypot(engine.player.x, engine.player.z) - engine.zoneRadius()))}u to safety.
+            ☢️ Your body is OUTSIDE THE SAFE ZONE — {engine.zoneDrainNow().toFixed(1)} hp/s drain while you stand here! Resume and run {Math.max(0, Math.round(engine.zoneDist(engine.player.x, engine.player.z) - engine.zoneRadius()))}u to safety.
           </div>
         )}
         {/* 🏁 finished run + idle at the pause menu — the countdown to the main screen */}
@@ -2443,8 +2499,8 @@ export function Hud({ engine, onQuit }: { engine: GameEngine; onQuit?: () => voi
             className="pointer-events-none absolute inset-0 z-[5]"
             style={{
               background:
-                "radial-gradient(ellipse at 50% 50%, transparent 42%, rgba(136,10,10,0.36) 74%, rgba(84,4,4,0.66) 100%)",
-              boxShadow: `inset 0 0 140px ${hud.hp <= 40 ? 52 : 34}px rgba(178,16,22,0.55)`,
+                "radial-gradient(ellipse at 50% 50%, transparent 40%, rgba(20,64,190,0.34) 72%, rgba(8,28,120,0.66) 100%)",
+              boxShadow: `inset 0 0 140px ${hud.hp <= 40 ? 52 : 34}px ${hud.hp <= 40 ? "rgba(190,24,36,0.5)" : "rgba(30,90,230,0.5)"}`,
             }}
           />
           <motion.div
@@ -2452,7 +2508,7 @@ export function Hud({ engine, onQuit }: { engine: GameEngine; onQuit?: () => voi
             className="pointer-events-none absolute inset-0 z-[5]"
             animate={{ opacity: [0.3, 0.8, 0.3] }}
             transition={{ repeat: Infinity, duration: 1.5, ease: "easeInOut" }}
-            style={{ boxShadow: "inset 0 0 160px 40px rgba(244,63,94,0.45)" }}
+            style={{ boxShadow: "inset 0 0 160px 40px rgba(56,130,255,0.42)" }}
           />
           <motion.div
             role="alert"
@@ -2461,10 +2517,11 @@ export function Hud({ engine, onQuit }: { engine: GameEngine; onQuit?: () => voi
             className="absolute left-1/2 top-16 z-20 -translate-x-1/2 rounded-xl border border-rose-400/70 bg-rose-950/85 px-4 py-1.5 text-center shadow-lg shadow-rose-900/50 backdrop-blur-md"
           >
             <span className="text-xs font-black uppercase tracking-wider text-rose-100 sm:text-sm">
-              ☢️ OUTSIDE THE WALL — HEALTH DRAINING! RUN TO THE SAFE ZONE ({hud.zoneR}u)
+              ☢️ OUTSIDE THE SAFE ZONE — HEALTH DRAINING! GET BACK INSIDE ({Math.round(hud.zoneOutDist)}u) AND HEAD FOR THE WHITE CIRCLE
+              <span aria-hidden className="ml-1.5 inline-block" style={{ transform: `rotate(${hud.zoneGuideAng}rad)` }}>▲</span>
               {/* 🌅 dawn is about to tighten the wall — say so while you run */}
               {hud.dawnLeft > 0 && hud.dawnOutside && (
-                <span className="text-amber-200"> — SHRINKS TO {hud.dawnR}u IN {Math.ceil(hud.dawnLeft)}s!</span>
+                <span className="text-amber-200"> — CLOSES ON THE WHITE CIRCLE IN {Math.ceil(hud.dawnLeft)}s!</span>
               )}
             </span>
           </motion.div>
@@ -2484,7 +2541,7 @@ export function Hud({ engine, onQuit }: { engine: GameEngine; onQuit?: () => voi
           className="absolute left-1/2 top-16 z-20 -translate-x-1/2 rounded-xl border border-amber-300/70 bg-amber-950/85 px-4 py-1.5 text-center shadow-lg shadow-amber-900/50 backdrop-blur-md"
         >
           <span className="text-xs font-black uppercase tracking-wider text-amber-100 sm:text-sm">
-            🌅 SUNRISE IN {Math.ceil(hud.dawnLeft)}s — THE WALL SHRINKS TO {hud.dawnR}u — GET INSIDE THE SAFE ZONE!
+            🌅 SUNRISE IN {Math.ceil(hud.dawnLeft)}s — THE WALL CLOSES ON THE WHITE CIRCLE — GET INSIDE IT!
           </span>
         </motion.div>
       )}
@@ -2527,15 +2584,17 @@ export function Hud({ engine, onQuit }: { engine: GameEngine; onQuit?: () => voi
           </div>
           {hud.dawnLeft > 0 && hud.dawnOutside && (
             <div className="animate-pulse text-[10px] font-black leading-4 text-amber-300">
-              🌅 Dawn in {Math.ceil(hud.dawnLeft)}s — wall shrinks to {hud.dawnR}u!
+              🌅 Dawn in {Math.ceil(hud.dawnLeft)}s — get inside the white circle!
             </div>
           )}
           {hud.outsideWall ? (
-            <div className="animate-pulse text-[10px] font-black leading-4 text-rose-300">☢️ OUTSIDE THE WALL — HP DRAINING!</div>
-          ) : hud.zoneLevel > 0 ? (
-            <div className="text-[10px] font-bold leading-4 text-teal-300">🧱 Safe zone {hud.zoneR}u · Lv {hud.zoneLevel}</div>
-          ) : (
-            <div className="text-[10px] font-bold leading-4 text-white/50">🧱 The wall closes in at dawn…</div>
+            <div className="animate-pulse text-[10px] font-black leading-4 text-rose-300">☢️ OUTSIDE THE SAFE ZONE — HP DRAINING!</div>
+          ) : hud.zoneFinal ? (
+            <div className="text-[10px] font-bold leading-4 text-white/80">◯ Final zone · {hud.zoneR}u</div>
+          ) : hud.zoneEta < 0 ? null : (
+            <div className="text-[10px] font-bold leading-4 text-sky-200">
+              ◯ {hud.zoneSweeping ? "Zone closing" : "Zone closes in"} {Math.floor(Math.max(0, hud.zoneEta) / 60)}:{String(Math.ceil(Math.max(0, hud.zoneEta)) % 60).padStart(2, "0")}{hud.zoneGuideDist > 6 ? ` · white circle ${Math.round(hud.zoneGuideDist)}u away` : " · you are inside it"}
+            </div>
           )}
           {hud.phase === "night" && hud.beastCount > 0 && (
             <div className="text-[10px] font-black leading-4 text-purple-300">🧟 {hud.beastCount} zombies hunting</div>

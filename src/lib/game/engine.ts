@@ -429,6 +429,8 @@ export interface CoastCar {
  *  burst that plays when a beast of the night is CUT DOWN (the kill finisher) */
 /** `kind` (optional) picks a purpose-built particle look in Entities.Confetti; without it the legacy hue → palette guess applies */
 export type FxKind = "blood" | "ichor" | "spark" | "dust" | "coin" | "leaf" | "smoke" | "debris";
+/** 🧱 a safe-zone circle: centre + radius in world units */
+export interface ZoneCircle { x: number; z: number; r: number }
 /** ✨ super-power magic (rendered by MagicFx.tsx): pickup = the gem's light streams into its collector · cast = the power is unleashed · fade = it wears off · vanish/arrive = the two ends of a Blink hop */
 export type MagicMode = "pickup" | "cast" | "fade" | "vanish" | "arrive";
 export interface MagicEvent { mode: MagicMode; pk: PowerKind; x: number; z: number; y?: number; /** pickup: converge here instead of on the player (a bot grabbed it) */ tx?: number; tz?: number }
@@ -551,6 +553,19 @@ export interface HudData {
   dawnOutside: boolean;
   /** 🌅 radius the wall will hold after the coming dawn shrink */
   dawnR: number;
+  /* --- 📍 PUBG-style zone guidance --- */
+  /** seconds until the wall starts closing (or until the sweep ends while it is closing); -1 = no more shrinks */
+  zoneEta: number;
+  /** the wall is sweeping toward the white circle right now */
+  zoneSweeping: boolean;
+  /** metres from you to the edge of the white (next safe) circle: 0 = you are inside it */
+  zoneGuideDist: number;
+  /** bearing to the white circle's centre, radians clockwise from "straight ahead" (camera-relative) */
+  zoneGuideAng: number;
+  /** the wall has settled on its last circle — no further shrinking */
+  zoneFinal: boolean;
+  /** metres from you back to safe ground (the blue wall's edge); 0 when you are inside it */
+  zoneOutDist: number;
   /** 🌐 living real players (other than you) — bots freed a seat for each */
   remotesAlive: number;
   /** the roster — names, colors & who's still alive (accuse board + map) */
@@ -1060,6 +1075,7 @@ export class GameEngine {
     // and YOUR drop spot = the deterministic per-seat spot).
     if (rngSeed !== undefined) { this.rngSeed = rngSeed; this.rnd = mulberry32(2024 + (rngSeed % 1000000)); }
     if (seat !== undefined && seat >= 0) { this.mp = true; this.mpSlot = seat; }
+    this.rollZones(); // 🧱 the safe-circle ladder is rolled up front (relay sessions: from the shared seed)
     // 🌲 wildlife GLBs — 🚫 DROPPED with the animals & insects (WILDLIFE_ENABLED
     // in constants.ts); the call stays as the single switch to restore the zoo
     preloadModels();
@@ -1391,14 +1407,29 @@ export class GameEngine {
     // 🪓 arms & tools — spread across the wild: city edge, farmland, jungle,
     // deep jungle and the ⛰️ mountain slopes (find them before nightfall!)
     const kinds: ToolKind[] = [];
-    for (const t of TOOLS) for (let i = 0; i < TOOL_SPAWN[t.kind]; i++) kinds.push(t.kind);
+    const af = this.lootScale();
+    for (const t of TOOLS) for (let i = 0; i < Math.round(TOOL_SPAWN[t.kind] * af); i++) kinds.push(t.kind);
     const toolZone: [number, number][] = [
       [Math.round(this.M.cityR * 0.74), Math.round(this.M.cityR * 0.98)], // city outskirts
       [this.M.cityR + 10, this.M.farmR - 10],       // farmland
       [this.M.farmR + 8, this.M.deepR - 6],         // jungle
       [this.M.deepR + 4, this.M.jungleR - 6],       // deep jungle
-      [this.M.mountInner + 4, this.M.mountOuter - 8], // ⛰️ mountain slopes
+      [this.M.mountInner + 4, this.M.mountOuter - 8], // ⛰ mountain slopes
     ];
+    const spois = this.seasonPois();
+    if (spois.length > 0) {
+      // 🗺 season arenas: the town-island ring bands all land near the rim of a bigger map, so swords & axes sat out by the
+      // wall where nobody ever walks. Seat them in the villages instead: every village gets one, the rest favour villages
+      // (55%) over open country, and the kinds are shuffled so no village is all hammers.
+      const order = kinds.map((k) => ({ k, o: r() })).sort((a, b) => a.o - b.o).map((x) => x.k);
+      order.forEach((kind, i) => {
+        let p: { x: number; z: number };
+        if (i < spois.length) { const poi = spois[i]; p = this.spotAround(r, poi.x, poi.z, poi.r * 0.25, poi.r * 0.95); }
+        else if (r() < 0.55) { const poi = spois[Math.floor(r() * spois.length)]; p = this.spotAround(r, poi.x, poi.z, poi.r * 0.2, poi.r * 1.1); }
+        else p = freeSpot(r, this.world, 80, this.M.wallR - 90);
+        this.toolEnts.push({ id: this.nid(), kind, x: p.x, z: p.z, active: true, respawn: 0 });
+      });
+    } else
     kinds.forEach((kind, i) => {
       const [r0, r1] = toolZone[i % toolZone.length];
       let p = freeSpot(r, this.world, r0, r1);
@@ -1463,8 +1494,12 @@ export class GameEngine {
         ai++;
       }
     // items
-    for (let i = 0; i < ITEM_COUNT; i++) {
-      const p = freeSpot(r, this.world, 10, Math.round(this.M.farmR - 30));
+    const itemCount = Math.round(ITEM_COUNT * af);
+    for (let i = 0; i < itemCount; i++) {
+      // season arenas: 60% of the snacks lie around the villages, the rest out in the open
+      const p = spois.length > 0 && r() < 0.6
+        ? (() => { const poi = spois[Math.floor(r() * spois.length)]; return this.spotAround(r, poi.x, poi.z, poi.r * 0.15, poi.r * 1.05); })()
+        : freeSpot(r, this.world, 10, spois.length > 0 ? this.M.wallR - 80 : Math.round(this.M.farmR - 30));
       this.items.push({ id: this.nid(), def: Math.floor(r() * ITEMS.length), x: p.x, z: p.z, active: true, respawn: 0 });
     }
     // 🏕️ camp supplies — every jungle camp left snacks and a money stash by the fire
@@ -1479,9 +1514,17 @@ export class GameEngine {
       this.dropLoot(cp.x + Math.cos(la) * ld, cp.z + Math.sin(la) * ld, 18 + Math.round(r() * 30), "Camper's stash");
     }
     // rare super powers — mostly deep-jungle treasures, a couple of mystery spots anywhere
-    for (let i = 0; i < POWER_COUNT; i++) {
-      const jungle = r() < POWER_JUNGLE_SHARE;
-      const p = freeSpot(r, this.world, jungle ? this.M.farmR + 12 : 10, jungle ? this.M.jungleR - 14 : this.M.farmR - 30);
+    const powerCount = Math.round(POWER_COUNT * Math.min(af, 1.8)); // still rare, but a bigger arena hides more gems
+    for (let i = 0; i < powerCount; i++) {
+      let p: { x: number; z: number };
+      if (spois.length > 0) {
+        // season arenas: a third of the gems wait inside villages, the rest in the open country between them
+        if (i % 3 === 0) { const poi = spois[Math.floor(r() * spois.length)]; p = this.spotAround(r, poi.x, poi.z, poi.r * 0.3, poi.r * 0.95); }
+        else p = freeSpot(r, this.world, this.M.wallR * 0.3, this.M.wallR - 100);
+      } else {
+        const jungle = r() < POWER_JUNGLE_SHARE;
+        p = freeSpot(r, this.world, jungle ? this.M.farmR + 12 : 10, jungle ? this.M.jungleR - 14 : this.M.farmR - 30);
+      }
       this.powers.push({ id: this.nid(), def: i % POWERS.length, x: p.x, z: p.z, active: true, respawn: 0 });
     }
     // driving-license cards — most around town streets, two out in the farmland
@@ -1903,7 +1946,7 @@ export class GameEngine {
   start() {
     this.running = true;
     this.toast(`🌙 Welcome, ${this.playerName}. ${PLAYERS_TOTAL} souls enter the 7 nights — police squad among them — each dusk, HALF turn. One walks out.`, "info");
-    this.toast("🧱 THE WALL: after every night a shimmering barrier slams down TIGHTER. Beyond it, life drains fast — always stay inside the circle!", "info");
+    this.toast("🧱 THE ZONE: a WHITE circle on your map marks the next safe zone. After every night the blue wall closes in on it — stay inside the circle or your life drains!", "info");
     this.toast("💰 Cash piles lie around town — scoop them up! The fallen drop their purses… first one there is richer.", "info");
     this.toast("☀️ DAY: chop trees (🪓 + F), smash rocks (🔨 + F), build defenses (🔧 + B). Find arms around town — press G to open your pack!", "info");
     this.toast("⚠️ DUSK: sirens howl… SEVERAL of us turn. Names vanish in the dark! NIGHT: the pack hunts. Hide, run… or FIGHT (🗡️ + F).", "info");
@@ -2194,7 +2237,7 @@ export class GameEngine {
     /* --- 7 Nights: rewind the story --- */
     this.nightNo = 1; this.phase = "day"; this.phaseT = PHASE_DAY_S;
     this.possessed = []; this.youPossessed = false; this.lastPossessed = []; this.lastClue = null;
-    this.zoneLevel = 0; this.zoneShrinkFrom = 0; this.zoneShrinkAt = 0; this.zoneGraceT = 0; this.outsideWall = false; this.zoneToastCd = 0; // 🧱 the wall rewinds too
+    this.zoneLevel = 0; this.zoneFromC = null; this.zoneShrinkAt = 0; this.zoneGraceT = 0; this.outsideWall = false; this.zoneToastCd = 0; this.zoneWasSweeping = false; this.zoneAnnounced = false; this.rollZones(); // 🧱 the wall rewinds too
     this.dawnLeft = 0; this.dawnOutside = false; this.dawnWarnCd = 0; // 🌅 the pre-dawn warning rewinds too
     this.tools = []; this.held = -1; this.res = { wood: 0, rock: 0 };
     this.attackCd = 0; this.accuseCd = 0; this.heartT = 0;
@@ -4311,44 +4354,133 @@ export class GameEngine {
 
   /* ---------------- phase machine: day → dusk → night → dawn ---------------- */
 
-  /** 🧱 current safe-zone radius in world units (level 0 = the whole map). */
-  zoneRadius(): number {
-    const R = this.zoneTargetRadius();
-    // 🧱 the wall CLOSES IN over ZONE_SHRINK_S instead of teleporting: players
-    // watch it sweep toward them and the drain only bites the ground it has
-    // actually crossed. Ease-in-out so it starts and settles gently.
-    if (this.zoneShrinkFrom > 0 && this.elapsed < this.zoneShrinkAt + ZONE_SHRINK_S) {
+  /* ---------------- 🧱 THE ZONE — PUBG-style safe circles ----------------
+   * The match plays out on a ladder of circles (MapInfo.zoneRadii). Each circle's CENTRE is offset randomly
+   * inside the previous one, so the safe ground is never just "the middle": it can sit in a village across
+   * the map. The offsets come from the match seed (a relay session shares one seed), so every client agrees.
+   * The NEXT safe circle (white on the maps) is known from the first second, and at each dawn the wall sweeps
+   * toward it: centre and radius together. */
+  zoneCircles: ZoneCircle[] = [];
+  private zoneSeed = 0;
+  private zoneFromC: ZoneCircle | null = null;
+  private zcCache: ZoneCircle = { x: 0, z: 0, r: 0 };
+  private zcAt = -1;
+  private zoneWasSweeping = false;
+  private zoneAnnounced = false;
+  /** (re)roll the circle ladder. Relay sessions use the shared room seed; a solo match rolls fresh circles every time. */
+  /** 🧰 a collision-free spot around (cx,cz) between rMin and rMax: loot inside a village (freeSpot only rings the map origin) */
+  private spotAround(r: () => number, cx: number, cz: number, rMin: number, rMax: number): { x: number; z: number } {
+    for (let i = 0; i < 30; i++) {
+      const a = range(r, 0, Math.PI * 2), d = Math.sqrt(range(r, rMin * rMin, rMax * rMax));
+      const p = { x: cx + Math.cos(a) * d, z: cz + Math.sin(a) * d };
+      if (Math.hypot(p.x, p.z) > this.M.wallR - 60) continue;
+      const q = { x: p.x, z: p.z };
+      resolve(q, 0.9, this.world);
+      if (Math.abs(q.x - p.x) > 0.05 || Math.abs(q.z - p.z) > 0.05) continue; // inside a wall / tree / car: try again
+      return p;
+    }
+    return freeSpot(r, this.world, 20, this.M.wallR - 80);
+  }
+  /** villages & towns of a season arena (empty on the town island) */
+  private seasonPois(): { x: number; z: number; r: number }[] {
+    return this.M.seasonal ? ((this.world as { pois?: { x: number; z: number; r: number }[] }).pois ?? []) : [];
+  }
+  /** how much bigger than the town island this arena is (loot counts scale with it, 1..4) */
+  private lootScale(): number { return this.M.seasonal ? Math.min(4, Math.max(1, (this.M.wallR / 712) ** 2)) : 1; }
+  private rollZones(): void {
+    this.zoneSeed = this.mp ? (this.rngSeed ?? MASTER_MATCH_SEED) : Math.floor(Math.random() * 2147483647);
+    const radii = this.M.zoneRadii;
+    const rng = mulberry32(((this.zoneSeed ^ 0x2f6e2b1) >>> 0) + 17);
+    const out: ZoneCircle[] = [{ x: 0, z: 0, r: radii[0] }];
+    for (let k = 1; k < radii.length; k++) {
+      const prev = out[k - 1], r = radii[k];
+      const room = Math.max(0, prev.r - r) * 0.88; // the new circle always stays fully inside the old one
+      const a = rng() * Math.PI * 2;
+      const mag = room * (0.4 + 0.6 * rng());
+      out.push({ x: Math.round(prev.x + Math.cos(a) * mag), z: Math.round(prev.z + Math.sin(a) * mag), r });
+    }
+    this.zoneCircles = out;
+    this.zcAt = -1;
+  }
+  private zoneLast(): number { if (this.zoneCircles.length === 0) this.rollZones(); return this.zoneCircles.length - 1; }
+  /** 🧱 the circle the wall occupies RIGHT NOW (centre + radius, eased while it sweeps). Shared object: read, don't keep. */
+  zoneCircle(): ZoneCircle {
+    if (this.zcAt === this.elapsed) return this.zcCache;
+    const last = this.zoneLast(); // (first: it may roll the ladder, and the array must be read AFTER that)
+    const tgt = this.zoneCircles[Math.min(this.zoneLevel, last)];
+    const z = this.zcCache, from = this.zoneFromC;
+    if (from && this.elapsed < this.zoneShrinkAt + ZONE_SHRINK_S) {
+      // the wall CLOSES IN over ZONE_SHRINK_S instead of teleporting — ease-in-out so it starts and settles gently
       const k = Math.max(0, (this.elapsed - this.zoneShrinkAt) / ZONE_SHRINK_S);
       const e = k * k * (3 - 2 * k);
-      return Math.round(this.zoneShrinkFrom + (R - this.zoneShrinkFrom) * e);
-    }
-    return R;
+      z.x = from.x + (tgt.x - from.x) * e; z.z = from.z + (tgt.z - from.z) * e; z.r = from.r + (tgt.r - from.r) * e;
+    } else { z.x = tgt.x; z.z = tgt.z; z.r = tgt.r; }
+    this.zcAt = this.elapsed;
+    return z;
   }
+  /** 🧱 current safe-zone radius in world units (level 0 = the whole map). */
+  zoneRadius(): number { return Math.round(this.zoneCircle().r); }
   /** 🧱 the radius the wall is closing to (= zoneRadius() once it settles) */
-  zoneTargetRadius(): number {
-    return this.M.zoneRadii[Math.min(this.zoneLevel, this.M.zoneRadii.length - 1)];
-  }
+  zoneTargetRadius(): number { const last = this.zoneLast(); return this.zoneCircles[Math.min(this.zoneLevel, last)].r; }
   /** 🧱 true while the wall is still sweeping inward */
   zoneShrinking(): boolean {
-    return this.zoneShrinkFrom > 0 && this.elapsed < this.zoneShrinkAt + ZONE_SHRINK_S;
+    return this.zoneFromC !== null && this.elapsed < this.zoneShrinkAt + ZONE_SHRINK_S;
   }
-  /** start the visible sweep from the CURRENT (possibly mid-sweep) radius */
-  private beginZoneSweep() {
-    this.zoneShrinkFrom = this.zoneLevel <= 1 ? this.M.wallR : this.zoneRadius();
-    this.zoneShrinkAt = this.elapsed;
+  /** 📍 the circle drawn WHITE on the maps: where the wall is heading while it sweeps, then the NEXT safe circle
+   *  once it settles. null on the final circle. */
+  zoneWhite(): ZoneCircle | null {
+    if (this.mode === "lobby") return null; // the roaming lobby has no zone
+    const last = this.zoneLast();
+    if (this.zoneShrinking()) return this.zoneCircles[Math.min(this.zoneLevel, last)];
+    return this.zoneLevel < last ? this.zoneCircles[this.zoneLevel + 1] : null;
   }
-  zoneShrinkFrom = 0;
+  /** the circle the NEXT dawn will leave the wall on (the current one once it is at its tightest) */
+  zoneNextCircle(): ZoneCircle { const last = this.zoneLast(); return this.zoneCircles[Math.min(this.zoneLevel + 1, last)]; }
+  /** distance from (x,z) to the centre of circle `c` (default: the wall right now) */
+  zoneDist(x: number, z: number, c: ZoneCircle = this.zoneCircle()): number { return Math.hypot(x - c.x, z - c.z); }
+  /** the nearest point to (x,z) that sits `margin` inside circle `c`: the spot to walk to when caught outside */
+  zonePull(x: number, z: number, margin: number, c: ZoneCircle = this.zoneCircle()): { x: number; z: number } {
+    const lim = Math.max(4, c.r - margin);
+    const d = Math.hypot(x - c.x, z - c.z);
+    if (d <= lim) return { x, z };
+    const k = lim / d;
+    return { x: c.x + (x - c.x) * k, z: c.z + (z - c.z) * k };
+  }
+  /** ⏱ seconds until the wall next starts closing (or until the current sweep ends). null = no more shrinks. */
+  zoneEta(): { secs: number; sweeping: boolean } | null {
+    if (this.mode === "lobby") return null;
+    if (this.zoneShrinking()) return { secs: Math.max(0, this.zoneShrinkAt + ZONE_SHRINK_S - this.elapsed), sweeping: true };
+    if (this.zoneLevel >= this.zoneLast()) return null;
+    let s = Math.max(0, this.phaseT);
+    // the shrink fires when the night turns to dawn: add the phases still to run before that
+    switch (this.phase) {
+      case "day": s += PHASE_DUSK_S + PHASE_NIGHT_S; break;
+      case "dusk": s += PHASE_NIGHT_S; break;
+      case "night": break;
+      default: s += PHASE_DAY_S + PHASE_DUSK_S + PHASE_NIGHT_S; // dawn: the next shrink is a whole day away
+    }
+    return { secs: s, sweeping: false };
+  }
+  /** 📍 guidance numbers for the HUD: countdown, distance to the white circle and its bearing */
+  private zoneGuide(): { zoneEta: number; zoneSweeping: boolean; zoneGuideDist: number; zoneGuideAng: number; zoneFinal: boolean; zoneOutDist: number } {
+    const eta = this.zoneEta();
+    const g = this.zoneWhite() ?? this.zoneCircle();
+    const dx = g.x - this.player.x, dz = g.z - this.player.z;
+    const dist = Math.max(0, Math.hypot(dx, dz) - g.r);
+    // camera-relative bearing: forward = (-sin yaw, -cos yaw), right = (-fz, fx); clockwise angle from "ahead"
+    const fx = -Math.sin(this.input.yaw), fz = -Math.cos(this.input.yaw);
+    const ang = Math.atan2(dx * -fz + dz * fx, dx * fx + dz * fz);
+    const wc = this.zoneCircle();
+    const outDist = Math.max(0, Math.hypot(this.player.x - wc.x, this.player.z - wc.z) - wc.r);
+    return { zoneEta: eta ? eta.secs : -1, zoneSweeping: !!eta?.sweeping, zoneGuideDist: dist, zoneGuideAng: ang, zoneFinal: this.mode !== "lobby" && this.zoneWhite() === null, zoneOutDist: outDist };
+  }
   zoneShrinkAt = 0;
   private zoneRumbleT = 0;
-
   /** 🌅 radius the wall will hold AFTER the coming dawn shrink (equals the
    *  current radius once the wall is at its tightest — night 7 — when dawn
    *  no longer moves it). Dusk shelter picks & the pre-dawn march aim here so
    *  a night spent hiding is a morning still alive. */
-  dawnWallRadius(): number {
-    return this.M.zoneRadii[Math.min(this.zoneLevel + 1, this.M.zoneRadii.length - 1)];
-  }
-
+  dawnWallRadius(): number { return this.zoneNextCircle().r; }
   /** 🌅 true during the last DAWN_WARN_S of the night — the warning window
    *  where everyone the sunrise wall would catch gets told to run for home. */
   dawnWarnActive(): boolean {
@@ -4376,35 +4508,49 @@ export class GameEngine {
    *  same second, on every screen. The zone field on the 2 Hz phase packets
    *  re-arms anyone who missed the event (packet loss, late joiner). */
   private shrinkZone() {
-    if (this.zoneLevel >= this.M.zoneRadii.length - 1) return;
+    if (this.zoneLevel >= this.zoneLast()) return;
     if (this.mp && !this.mpHost) return; // the wall word comes from the host
-    const fromR = this.zoneRadius();
+    this.zoneFromC = { ...this.zoneCircle() };
     this.zoneLevel++;
-    this.zoneShrinkFrom = this.zoneLevel <= 1 ? this.M.wallR : fromR;
+    this.zcAt = -1;
     this.zoneShrinkAt = this.elapsed;
     this.zoneGraceT = ZONE_GRACE_S;
     const R = this.zoneTargetRadius();
     sfx.howl();
     sfx.wallMove();
-    this.toast(`🧱 THE WALL IS CLOSING IN — it sweeps to ${R}u over the next ${ZONE_SHRINK_S}s. Get inside the ring!`, "bad");
+    this.toast(`🧱 THE ZONE IS CLOSING — the blue wall sweeps toward the WHITE circle (${R}u) over ${ZONE_SHRINK_S}s. Get inside it!`, "bad");
     if (this.mp) this.netEmit?.({ t: "zone", level: this.zoneLevel, nightNo: this.nightNo });
   }
-
   /** 🧱 per-frame wall tick for the PLAYER: outside = health drains to death.
    *  🏆 FIXED: an early SOLE-SURVIVOR win no longer drops the wall — the safe
    *  circle keeps shrinking every dawn through night 7, and it still bites
    *  while you roam (it just can't kill you twice). Only the dead drift free. */
   private stepZone(dt: number) {
     this.zoneGraceT = Math.max(0, this.zoneGraceT - dt);
+    const zc = this.zoneCircle();
     if (this.zoneShrinking() && !this.lost) {
       this.zoneRumbleT -= dt;
-      const gap = Math.abs(Math.hypot(this.player.x, this.player.z) - this.zoneRadius());
+      const gap = Math.abs(Math.hypot(this.player.x - zc.x, this.player.z - zc.z) - zc.r);
       if (this.zoneRumbleT <= 0 && gap < 90) { sfx.wallMove(Math.max(0.25, 1 - gap / 90)); this.zoneRumbleT = 2.6; }
+    }
+    // 📍 PUBG beat: the first safe circle is on your map from the start, and a fresh one is marked the moment the wall stops
+    if (this.mode === "match" && !this.deploy) {
+      if (!this.zoneAnnounced && this.elapsed > 2 && this.zoneLevel === 0) {
+        this.zoneAnnounced = true;
+        const w = this.zoneWhite();
+        if (w) this.toast(`📍 The first SAFE ZONE (${w.r}u wide) is marked WHITE on your map. The blue wall closes toward it at the first dawn. Plan your route!`, "info");
+      }
+      const sweeping = this.zoneShrinking();
+      if (this.zoneWasSweeping && !sweeping && this.zoneLevel < this.zoneLast()) {
+        const w = this.zoneWhite();
+        if (w) { sfx.ding(); this.toast(`📍 NEW SAFE ZONE marked on your map (${w.r}u wide). The wall closes toward it at the next dawn.`, "info"); }
+      }
+      this.zoneWasSweeping = sweeping;
     }
     this.zoneToastCd = Math.max(0, this.zoneToastCd - dt);
     if (this.lost) { this.outsideWall = false; this.dawnLeft = 0; this.dawnOutside = false; return; }
-    const R = this.zoneRadius();
-    const d = Math.hypot(this.player.x, this.player.z);
+    const R = zc.r;
+    const d = Math.hypot(this.player.x - zc.x, this.player.z - zc.z);
     this.outsideWall = d > R;
     if (this.outsideWall && this.detainedT <= 0 && !this.playerInVan) {
       const drain = this.zoneDrain();
@@ -4412,11 +4558,11 @@ export class GameEngine {
         this.hp -= drain * dt;
         if (this.won && this.hp <= 0) this.hp = 1; // 🏆 already won — the wall stings but can't kill you twice
         this.hurtT = Math.max(this.hurtT, 0.3); // keeps the damage-flash edges red while draining
-        // (NO screen shake here — the HUD paints a pulsing red drain-vignette instead;
+        // (NO screen shake here — the HUD paints a pulsing vignette instead;
         //  the old per-frame addShake(0.12) pinned trauma at max → violent nonstop shake)
         if (this.zoneToastCd <= 0) {
           this.zoneToastCd = 4.5;
-          this.toast(`☢️ OUTSIDE THE WALL — your life is draining! ${Math.round(d - R)}u to safety — RUN!`, "bad");
+          this.toast(`☢ OUTSIDE THE SAFE ZONE — your life is draining! ${Math.round(d - R)}u to safety — RUN to the white circle!`, "bad");
         }
       }
     }
@@ -4426,8 +4572,9 @@ export class GameEngine {
     // health boiling away. Night 7's wall is already at its tightest — nothing
     // changes at that sunrise, so nobody gets a phantom warning there.
     this.dawnLeft = this.dawnWarnActive() ? Math.max(0, this.phaseT) : 0;
-    const dawnR = this.dawnWallRadius();
-    this.dawnOutside = this.dawnLeft > 0 && d > dawnR - 2;
+    const nz = this.zoneNextCircle();
+    const dawnR = nz.r;
+    this.dawnOutside = this.dawnLeft > 0 && Math.hypot(this.player.x - nz.x, this.player.z - nz.z) > dawnR - 2;
     if (this.dawnOutside && !this.outsideWall && this.detainedT <= 0 && !this.playerInVan) {
       // only toasts when the red drain warning ISN'T already screaming (the OUT
       // banner carries the shrink countdown itself — no double drama in the feed)
@@ -4435,11 +4582,10 @@ export class GameEngine {
       if (this.dawnWarnCd <= 0) {
         this.dawnWarnCd = 11;
         sfx.howl(); // a far-off howl — the night itself telling you to go home
-        this.toast(`🌅 The night ends in ${Math.ceil(this.phaseT)}s — the wall SHRINKS to ${dawnR}u at sunrise and you're OUTSIDE it! ${Math.round(d - dawnR)}u back — get inside the safe zone NOW!`, "bad");
+        this.toast(`🌅 The night ends in ${Math.ceil(this.phaseT)}s — the wall closes on the WHITE circle at sunrise and you're OUTSIDE it! ${Math.round(Math.hypot(this.player.x - nz.x, this.player.z - nz.z) - dawnR)}u to go — get inside!`, "bad");
       }
     } else this.dawnWarnCd = 0;
   }
-
   /** Advance the 7-Nights story clock. The visual day/night `clock` is SYNTHESIZED
    *  from the phase so sky, fog, lamps, windows & fireflies all follow the story. */
   private stepPhase(dt: number) {
@@ -4803,7 +4949,8 @@ export class GameEngine {
     const revQuota = Math.floor(deadCivs.length * revShare);
     for (const c of deadCivs) {
       if (revived >= revQuota) break;
-      const t = freeSpot(this.rnd, this.world, 12, revMax);
+      const q0 = freeSpot(this.rnd, this.world, 12, revMax);
+      const t = this.zonePull(q0.x, q0.z, 12);
       c.x = t.x; c.z = t.z; c.tx = t.x; c.tz = t.z;
       c.vx = 0; c.vz = 0; c.dead = false; c.looted = false;
       c.mode = "wander"; c.timer = range(this.rnd, 1, 5);
@@ -4949,8 +5096,9 @@ export class GameEngine {
       // 🧱 THE WALL — lingering beyond the safe circle withers the body.
       // Everyone but the possessed pack marches back inside (the pack still
       // drains too — the wall spares nobody — but it hunts wherever prey runs).
-      const zR = this.zoneRadius();
-      const dCz = Math.hypot(c.x, c.z);
+      const zc = this.zoneCircle();
+      const zR = zc.r;
+      const dCz = Math.hypot(c.x - zc.x, c.z - zc.z);
       if (dCz > zR - 2) {
         // 🌐 guests don't judge a host-driven hunter's fate (stream + events own it)
         if (!(this.mp && !this.mpHost && c.mode === "possessed")) {
@@ -4958,8 +5106,8 @@ export class GameEngine {
           if (c.hp <= 0) { this.killCrew(i, false, -1, false, false, true); continue; }
         }
         if (dCz > zR - 12 && c.mode !== "possessed") {
-          const k = Math.max(4, zR - 15) / (dCz || 1);
-          stepNpc(c, c.x * k, c.z * k, CREW_SPEED * 1.35, dt, this.world);
+          const back = this.zonePull(c.x, c.z, 15, zc);
+          stepNpc(c, back.x, back.z, CREW_SPEED * 1.35, dt, this.world);
           continue;
         }
       }
@@ -5220,7 +5368,7 @@ export class GameEngine {
         // 🌅 the final stretch of the night — anyone still beyond the SUNRISE
         // circle sprints for shelter so morning doesn't catch them in the
         // death ground (the wall tightens the second the sun rises)
-        const dawnRush = this.dawnLeft > 0 && Math.hypot(c.x, c.z) > this.dawnWallRadius() - 10;
+        const dawnRush = this.dawnLeft > 0 && this.zoneDist(c.x, c.z, this.zoneNextCircle()) > this.dawnWallRadius() - 10;
         // 🩸 IMPROVED BOTS — a withered body RUNS harder for shelter: it already
         // knows what one bad night costs (20% bodies sprint like it's dawn rush)
         const scared = (c.lifePct ?? 1) < 0.35;
@@ -7095,7 +7243,8 @@ export class GameEngine {
     // the circle dawn will hold (one ring tighter), so a night spent hiding is
     // a morning still alive: nobody wakes up outside the new wall and withers
     // on the doorstep. (Fallback: dig in where you stand, also inside that ring.)
-    const zR = this.dawnWallRadius() - 10;
+    const nzc = this.zoneNextCircle();
+    const zR = nzc.r - 10;
     const ringSpot = (hi: number) => {
       const pick = this.hideSpots[hi];
       const a = (c.id % 97) * 2.399;              // golden angle — even ring spacing
@@ -7110,13 +7259,13 @@ export class GameEngine {
     // rest sat empty).
     if (c.hideHi !== undefined && c.hideHi >= 0 && c.hideHi < this.hideSpots.length) {
       const hs = this.hideSpots[c.hideHi];
-      if (Math.hypot(hs.x, hs.z) < zR) return ringSpot(c.hideHi);
+      if (Math.hypot(hs.x - nzc.x, hs.z - nzc.z) < zR) return ringSpot(c.hideHi);
       c.hideHi = undefined; // swallowed by the shrinking wall — pick again
     }
     let bestHi = -1, bestScore = Infinity;
     for (let hi = 0; hi < this.hideSpots.length; hi++) {
       const hs = this.hideSpots[hi];
-      if (Math.hypot(hs.x, hs.z) >= zR) continue;
+      if (Math.hypot(hs.x - nzc.x, hs.z - nzc.z) >= zR) continue;
       // 🎯 8-seat hard cap — a FULL shelter is not an option, period. The old
       // score-tax lost to raw cross-map walk distance (360k beats any tax), so
       // distant bots still piled into the least-bad full doorway. Now they
@@ -7138,10 +7287,10 @@ export class GameEngine {
     // 🧱 no shelter left inside the shrinking wall — dig in WHERE YOU STAND
     // (nudged back inside the wall). The old fallback marched every survivor
     // to dead centre, where the horde slaughtered the whole endgame in one spot.
-    const d = Math.hypot(c.x, c.z) || 1;
+    const d = Math.hypot(c.x - nzc.x, c.z - nzc.z) || 1;
     const k = Math.max(0, Math.min(1, (zR - 5) / d));
     const ja = (c.id % 16) * 2.399;
-    const spot = { x: c.x * k + Math.cos(ja) * 1.5, z: c.z * k + Math.sin(ja) * 1.5 };
+    const spot = { x: nzc.x + (c.x - nzc.x) * k + Math.cos(ja) * 1.5, z: nzc.z + (c.z - nzc.z) * k + Math.sin(ja) * 1.5 };
     resolve(spot, 0.45, this.world);
     return spot;
   }
@@ -7836,10 +7985,10 @@ export class GameEngine {
       switch (cop.mode) {
         case "patrol": {
           // 🧱 THE WALL — officers on beat walk back inside the shrinking circle
-          const copR = Math.hypot(cop.x, cop.z);
-          if (copR > this.zoneRadius() - 6) {
-            const k = Math.max(6, this.zoneRadius() - 12) / (copR || 1);
-            stepNpc(cop, cop.x * k, cop.z * k, POLICE_SPEED * 0.9, dt, this.world);
+          const zcp = this.zoneCircle();
+          if (Math.hypot(cop.x - zcp.x, cop.z - zcp.z) > zcp.r - 6) {
+            const back = this.zonePull(cop.x, cop.z, 12, zcp);
+            stepNpc(cop, back.x, back.z, POLICE_SPEED * 0.9, dt, this.world);
             break;
           }
           cop.timer -= dt;
@@ -8055,13 +8204,14 @@ export class GameEngine {
       // 🧱 THE WALL — townsfolk caught beyond the safe circle wither; the living
       // hurry back toward the middle (their dawn refills land inside too)
       {
-        const zR = this.zoneRadius();
-        const dCv = Math.hypot(c.x, c.z);
+        const zcv = this.zoneCircle();
+        const zR = zcv.r;
+        const dCv = Math.hypot(c.x - zcv.x, c.z - zcv.z);
         if (dCv > zR - 2) {
           c.hp = (c.hp ?? 30) - this.zoneDrain() * dt * 1.5;
           if (c.hp <= 0) { this.killCiv(c, "wall"); continue; }
-          const k = Math.max(4, zR - 10) / (dCv || 1);
-          stepNpc(c, c.x * k, c.z * k, c.speed * CIV_FLEE_MULT, dt, this.world);
+          const back = this.zonePull(c.x, c.z, 10, zcv);
+          stepNpc(c, back.x, back.z, c.speed * CIV_FLEE_MULT, dt, this.world);
           continue;
         }
       }
@@ -8095,11 +8245,12 @@ export class GameEngine {
             // 🧱🌅 wander targets stay INSIDE the circle dawn will hold — the
             // town drifts home before the wall tightens, not after.
             const zMax = Math.max(20, Math.min(this.M.cityR - 8, this.dawnWallRadius() - 12));
-            const t = c.protest
+            const t0 = c.protest
               ? { x: range(this.rnd, -9, 9), z: range(this.rnd, -120, 260) }
               : (this.rnd() < 0.7
                 ? spotNear(this.rnd, this.world, c.x, c.z, 10, 78)
                 : freeSpot(this.rnd, this.world, 8, zMax));
+            const t = this.zonePull(t0.x, t0.z, 12, this.zoneNextCircle()); // never wander beyond the circle dawn will hold
             c.tx = t.x; c.tz = t.z; c.timer = range(this.rnd, c.protest ? 9 : 6, c.protest ? 18 : 14);
             if (!c.protest && this.rnd() < 0.4) c.pauseT = range(this.rnd, 0.8, 2.8);
           }
@@ -8195,10 +8346,10 @@ export class GameEngine {
       const d2p = dist2(zb.x, zb.z, p.x, p.z);
       // 🧱 THE WALL — the dead feel it too: a shambler caught beyond the safe
       // circle drags itself back toward the middle instead of hunting
-      const dzC = Math.hypot(zb.x, zb.z);
-      if (dzC > this.zoneRadius() + 2) {
-        const k = Math.max(4, this.zoneRadius() - 6) / (dzC || 1);
-        stepNpc(zb, zb.x * k, zb.z * k, ZOMBIE_SPEED * 1.05, dt, this.world);
+      const zcz = this.zoneCircle();
+      if (Math.hypot(zb.x - zcz.x, zb.z - zcz.z) > zcz.r + 2) {
+        const back = this.zonePull(zb.x, zb.z, 6, zcz);
+        stepNpc(zb, back.x, back.z, ZOMBIE_SPEED * 1.05, dt, this.world);
         continue;
       }
       if (night > 0.55) {
@@ -8396,9 +8547,7 @@ export class GameEngine {
                 ? spotNear(this.rnd, this.world, GRAVEYARD.x, GRAVEYARD.z, 6, GRAVEYARD.r - 4)
                 : spotNear(this.rnd, this.world, zb.x, zb.z, 12, 55);
               // 🧱 never prowl beyond the shrinking wall — pull the pick back inside
-              const zl = this.zoneRadius() - 8;
-              const tl = Math.hypot(t.x, t.z);
-              if (tl > zl) { const kk = zl / (tl || 1); t = { x: t.x * kk, z: t.z * kk }; }
+              t = this.zonePull(t.x, t.z, 8);
               zb.roamX = t.x; zb.roamZ = t.z; zb.roamT = range(this.rnd, 7, 16);
               if ((zb.blockT ?? 0) > 2) zb.blockT = 0; // fresh spot, fresh clock
             }
@@ -9096,6 +9245,7 @@ export class GameEngine {
       dawnLeft: this.dawnLeft,
       dawnOutside: this.dawnOutside,
       dawnR: this.dawnWallRadius(),
+      ...this.zoneGuide(),
       wood: this.res.wood,
       rock: this.res.rock,
       tools: this.tools.map((s) => ({ kind: s.kind, count: s.count })),
@@ -9206,23 +9356,23 @@ export class GameEngine {
    *  lower level is a stale echo from before our own snap and is ignored. */
   applyNetZone(level: number, nightNo: number) {
     if (!this.mp || this.mpHost) return; // the host IS the truth
-    const lv = Math.max(0, Math.min(level, this.M.zoneRadii.length - 1));
+    const lv = Math.max(0, Math.min(level, this.zoneLast()));
     if (lv <= this.zoneLevel) return;
     const prev = this.zoneLevel;
-    this.beginZoneSweep(); // the sweep starts from wherever OUR wall is right now
+    this.zoneFromC = { ...this.zoneCircle() }; // the sweep starts from wherever OUR wall is right now
     this.zoneLevel = lv;
-    if (prev === 0) this.zoneShrinkFrom = this.M.wallR;
+    this.zcAt = -1;
+    this.zoneShrinkAt = this.elapsed;
     this.zoneGraceT = ZONE_GRACE_S; // fresh grace — nobody melts the instant the word lands
     this.zoneToastCd = 0;
     const R = this.zoneTargetRadius();
     sfx.howl();
     sfx.wallMove();
     this.toast(prev === 0
-      ? `🧱 THE WALL IS UP — safe ground is ${R}u wide. Outside it, your life DRAINS away!`
-      : `🧱 THE WALL CLOSED IN — safe ground is now ${R}u wide. Outside it, your life DRAINS away!`, "bad");
+      ? `🧱 THE ZONE IS UP — the safe ground is the WHITE circle (${R}u wide). Outside it, your life DRAINS away!`
+      : `🧱 THE ZONE IS CLOSING — the safe ground is now the WHITE circle (${R}u wide). Outside it, your life DRAINS away!`, "bad");
     this.trace(`🧱 net wall: level ${prev} → ${lv} (${R}u) from the host @ night ${nightNo} — shared zone snapped`);
   }
-
   /** 🧟 rebuild this.zombies from the shared possessed roster — the SAME order
    *  the host's beginNight used (possessed order, alive-filtered), so stream
    *  indices match. Existing bodies (hp/dead/pose) survive when the owner crew

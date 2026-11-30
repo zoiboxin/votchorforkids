@@ -1,5 +1,6 @@
 "use client";
 
+import { makeBeacon, beaconMat } from "./beacon";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useFrame, useThree } from "@react-three/fiber";
 import * as THREE from "three";
@@ -1311,8 +1312,11 @@ export function Powers({ engine }: { engine: GameEngine }) {
     ring.rotation.x = -Math.PI / 2;
     ring.position.y = 0.07;
     g.add(ring);
+    // 🔦 a tall column of the gem's own colour: rare gems can be spotted from across the arena
+    const beacon = makeBeacon(d.color, 30, 0.34, 0.75);
+    g.add(beacon);
     g.visible = pw.active;
-    return { group: g, gem, glow, em, ring, i };
+    return { group: g, gem, glow, em, ring, beacon, i };
   }), [engine]);
 
   useFrame((s) => {
@@ -1323,6 +1327,12 @@ export function Powers({ engine }: { engine: GameEngine }) {
       v.group.visible = pw.active;
       if (!pw.active) continue;
       v.group.position.set(pw.x, groundAt(engine, pw.x, pw.z), pw.z);
+      // far away the emoji and glow grow so they stay readable; the beacon fades out beyond ~380u
+      const dist = Math.hypot(s.camera.position.x - pw.x, s.camera.position.z - pw.z);
+      const sc = Math.min(3.4, Math.max(1, dist / 38));
+      v.em.scale.setScalar(0.5 * sc); v.glow.scale.setScalar(1.7 * sc);
+      v.beacon.visible = dist < 380 && dist > 5;
+      beaconMat(v.beacon).uniforms.uTime.value = t;
       v.gem.rotation.y = t * 1.7 + idx;
       v.gem.position.y = 0.95 + Math.sin(t * 2.2 + idx * 1.7) * 0.12;
       v.glow.position.y = v.gem.position.y;
@@ -1917,23 +1927,34 @@ export function ToolDrops({ engine }: { engine: GameEngine }) {
       }));
       glow.scale.setScalar(2.6);
       g.add(glow);
-      g.add(emojiSprite(TOOL_EMOJI[te.kind] ?? "🔧", 0.9));
+      const em = emojiSprite(TOOL_EMOJI[te.kind] ?? "🔧", 0.9);
+      g.add(em);
+      // 🔦 a gold column over every weapon & tool: swords and axes were only ~1u emoji sprites lost in the fog
+      const beacon = makeBeacon("#ffd166", 16, 0.2, 0.55);
+      beacon.position.y = -0.9; // the group floats 0.9u above the ground; the column starts at the ground
+      g.add(beacon);
       g.visible = false;
-      return g;
+      return { g, glow, em, beacon };
     });
   }, [engine]);
   useFrame((s) => {
     const t = engine.elapsed;
     engine.toolEnts.forEach((te, i) => {
-      const g = views[i];
-      if (!g) return;
-      g.visible = te.active;
+      const v = views[i];
+      if (!v) return;
+      v.g.visible = te.active;
       if (!te.active) return;
-      g.position.set(te.x, groundAt(engine, te.x, te.z) + 0.9 + Math.sin(t * 2.4 + i) * 0.16, te.z);
-      g.rotation.y = 0; // sprites always face the camera
+      v.g.position.set(te.x, groundAt(engine, te.x, te.z) + 0.9 + Math.sin(t * 2.4 + i) * 0.16, te.z);
+      v.g.rotation.y = 0; // sprites always face the camera
+      // far away the emoji grows so it stays readable; the column fades out beyond ~260u
+      const dist = Math.hypot(s.camera.position.x - te.x, s.camera.position.z - te.z);
+      const sc = Math.min(3.2, Math.max(1, dist / 40));
+      v.em.scale.setScalar(0.9 * sc); v.glow.scale.setScalar(2.6 * sc);
+      v.beacon.visible = dist < 260 && dist > 4;
+      beaconMat(v.beacon).uniforms.uTime.value = t + i;
     });
   });
-  return <>{views.map((g, i) => <primitive object={g} key={i} />)}</>;
+  return <>{views.map((v, i) => <primitive object={v.g} key={i} />)}</>;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2373,112 +2394,119 @@ const SLOT_TAG_COLORS = ["#f472b6", "#fbbf24", "#4ade80", "#2dd4bf", "#f87171", 
 /* night; stand beyond it and your life drains away. Teal when you're   */
 /* safe, hot red when YOU are caught outside.                           */
 /* ------------------------------------------------------------------ */
-const ZONE_SAFE = "#38e0c8";
+const ZONE_SAFE = "#3d8bff"; // the blue wall (PUBG blue)
 const ZONE_BURN = "#ff5a4d";
-const ZONE_DAWN = "#fbbf24"; // 🌅 the sunrise preview ring — where the wall will land
+const ZONE_MOVE = "#8cc4ff"; // brighter, flickering blue while the wall is sweeping
+const ZONE_WHITE = "#ffffff"; // 📍 the NEXT safe circle
 
 export function ZoneWall({ engine }: { engine: GameEngine }) {
   const group = useRef<THREE.Group>(null);
   const wall = useRef<THREE.Mesh>(null);
   const ring = useRef<THREE.Mesh>(null);
   const top = useRef<THREE.Mesh>(null);
-  const dawnRing = useRef<THREE.Mesh>(null);
-  const dawnMat = useRef<THREE.MeshBasicMaterial>(null);
+  const whiteGroup = useRef<THREE.Group>(null);
+  const whiteRing = useRef<THREE.Mesh>(null);
+  const whiteWall = useRef<THREE.Mesh>(null);
+  const whiteMat = useRef<THREE.MeshBasicMaterial>(null);
+  const whiteWallMat = useRef<THREE.MeshBasicMaterial>(null);
   const wallMat = useRef<THREE.MeshBasicMaterial>(null);
   const ringMat = useRef<THREE.MeshBasicMaterial>(null);
   const topMat = useRef<THREE.MeshBasicMaterial>(null);
-  useFrame((s) => {
+  useFrame(() => {
     const g = group.current;
     if (!g) return;
-    // 🌅 PRE-DAWN PREVIEW RING — during the warning window the tighter circle
-    // dawn will slam down glows amber on the ground: "run inside THIS" has a
-    // target you can see in the world, not just read in the feed.
     const sweeping = engine.zoneShrinking();
-    // the amber ring also marks where a SWEEPING wall will stop
-    const dawnOn = (engine.dawnLeft > 0 && engine.dawnOutside && !engine.won && !engine.lost) || sweeping;
-    // 🧱 the wall STAYS after an early solo win — the safe circle must keep
-    // shrinking every dawn through night 7 (fixes "circle disappears at day 4-5").
-    // The group also wakes for the dawn preview alone: night 1 has no wall yet,
-    // but the sunrise ring must still warn where the FIRST wall will land.
+    const t = engine.elapsed;
+    /* 🧱 the BLUE wall: the danger edge as it is right now. It STAYS after an early solo win (the safe circle keeps
+     * shrinking every dawn through night 7). Before the first dawn the whole map is free, so there is no wall yet. */
     const wallOn = engine.zoneLevel > 0;
-    const on = wallOn || dawnOn;
-    g.visible = on;
-    if (!on) return;
-    if (wall.current) wall.current.visible = wallOn;
-    if (ring.current) ring.current.visible = wallOn;
-    if (top.current) top.current.visible = wallOn;
+    g.visible = wallOn;
     if (wallOn) {
-      const R = engine.zoneRadius();
-      wall.current?.scale.set(R, 1, R);
-      ring.current?.scale.set(R, R, 1);
-      top.current?.scale.set(R, R, 1);
-      // the player's own stance decides the mood: safe teal vs. burning red
-      const outside = Math.hypot(engine.player.x, engine.player.z) > R;
-      const t = engine.elapsed;
+      const zc = engine.zoneCircle();
+      g.position.set(zc.x, 0, zc.z); // the circle's centre is offset: the wall moves with it as it sweeps
+      wall.current?.scale.set(zc.r, 1, zc.r);
+      ring.current?.scale.set(zc.r, zc.r, 1);
+      top.current?.scale.set(zc.r, zc.r, 1);
+      // the player's own stance decides the mood: blue vs. burning red
+      const outside = Math.hypot(engine.player.x - zc.x, engine.player.z - zc.z) > zc.r;
       const pulse = 0.72 + Math.sin(t * 2.1) * 0.28;
-      const col = outside ? ZONE_BURN : sweeping ? ZONE_DAWN : ZONE_SAFE;
+      const col = outside ? ZONE_BURN : sweeping ? ZONE_MOVE : ZONE_SAFE;
       if (wallMat.current) {
         wallMat.current.color.set(col);
         // a moving wall glows brighter and flickers faster — it reads as ACTIVE
         const movePulse = sweeping ? 0.75 + Math.sin(t * 6.5) * 0.25 : 1;
-        wallMat.current.opacity = ((outside ? 0.34 : 0.24) * pulse + (outside ? 0.1 : 0)) * (sweeping ? 1.6 * movePulse : 1);
+        wallMat.current.opacity = ((outside ? 0.34 : 0.26) * pulse + (outside ? 0.1 : 0)) * (sweeping ? 1.6 * movePulse : 1);
       }
       if (ringMat.current) {
         ringMat.current.color.set(col);
-        ringMat.current.opacity = (outside ? 0.95 : 0.7) * (0.8 + Math.sin(t * 2.7) * 0.2);
+        ringMat.current.opacity = (outside ? 0.95 : 0.75) * (0.8 + Math.sin(t * 2.7) * 0.2);
       }
       if (topMat.current) {
         topMat.current.color.set(col);
-        topMat.current.opacity = (outside ? 0.9 : 0.6) * (0.75 + Math.sin(t * 2.4) * 0.25);
+        topMat.current.opacity = (outside ? 0.9 : 0.65) * (0.75 + Math.sin(t * 2.4) * 0.25);
       }
     }
-    if (dawnRing.current) {
-      dawnRing.current.visible = dawnOn;
-      if (dawnOn) {
-        const dR = sweeping ? engine.zoneTargetRadius() : engine.dawnWallRadius();
-        dawnRing.current.scale.set(dR, dR, 1);
-        const t2 = engine.elapsed;
-        if (dawnMat.current) dawnMat.current.opacity = 0.55 + Math.sin(t2 * 3.2) * 0.3;
+    /* 📍 the WHITE circle: the next safe zone (while the wall sweeps: where it is heading). Visible from the very first
+     * second so the whole match is a route to plan, like the white circle on a PUBG map. */
+    const w = engine.zoneWhite();
+    const wg = whiteGroup.current;
+    if (wg) {
+      wg.visible = !!w && !engine.lost;
+      if (wg.visible && w) {
+        wg.position.set(w.x, 0, w.z);
+        whiteRing.current?.scale.set(w.r, w.r, 1);
+        whiteWall.current?.scale.set(w.r, 1, w.r);
+        if (whiteMat.current) whiteMat.current.opacity = 0.62 + Math.sin(t * 3.0) * 0.22;
+        if (whiteWallMat.current) whiteWallMat.current.opacity = 0.06 + Math.sin(t * 2.2) * 0.02;
       }
     }
   });
   return (
-    <group ref={group} visible={false}>
-      {/* the shimmering wall itself — open-ended cylinder, no caps */}
-      <mesh ref={wall} position={[0, ZONE_WALL_H / 2, 0]}>
-        <cylinderGeometry args={[1, 1, ZONE_WALL_H, 96, 1, true]} />
-        <meshBasicMaterial
-          ref={wallMat} fog={false} color={ZONE_SAFE} transparent opacity={0.24}
-          side={THREE.DoubleSide} depthWrite={false}
-        />
-      </mesh>
-      {/* ground ring — reads the exact boundary at your feet */}
-      <mesh ref={ring} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.22, 0]}>
-        <ringGeometry args={[0.985, 1, 96]} />
-        <meshBasicMaterial
-          ref={ringMat} fog={false} color={ZONE_SAFE} transparent opacity={0.7}
-          side={THREE.DoubleSide} depthWrite={false}
-        />
-      </mesh>
-      {/* 🌅 sunrise preview — the dashed-feeling amber ring at the radius dawn
-          will hold; pulses while the warning window is live. NOT gated by
-          zoneLevel: night 1 warns where the FIRST wall will land. */}
-      <mesh ref={dawnRing} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.3, 0]} visible={false}>
-        <ringGeometry args={[0.94, 1, 96]} />
-        <meshBasicMaterial
-          ref={dawnMat} fog={false} color={ZONE_DAWN} transparent opacity={0.6}
-          side={THREE.DoubleSide} depthWrite={false}
-        />
-      </mesh>
-      {/* top edge — the wall reads from across the whole safe zone */}
-      <mesh ref={top} rotation={[-Math.PI / 2, 0, 0]} position={[0, ZONE_WALL_H, 0]}>
-        <ringGeometry args={[0.988, 1, 96]} />
-        <meshBasicMaterial
-          ref={topMat} fog={false} color={ZONE_SAFE} transparent opacity={0.6}
-          side={THREE.DoubleSide} depthWrite={false}
-        />
-      </mesh>
-    </group>
+    <>
+      <group ref={group} visible={false}>
+        {/* the shimmering wall itself — open-ended cylinder, no caps */}
+        <mesh ref={wall} position={[0, ZONE_WALL_H / 2, 0]}>
+          <cylinderGeometry args={[1, 1, ZONE_WALL_H, 96, 1, true]} />
+          <meshBasicMaterial
+            ref={wallMat} fog={false} color={ZONE_SAFE} transparent opacity={0.26}
+            side={THREE.DoubleSide} depthWrite={false}
+          />
+        </mesh>
+        {/* ground ring — reads the exact boundary at your feet */}
+        <mesh ref={ring} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.22, 0]}>
+          <ringGeometry args={[0.985, 1, 96]} />
+          <meshBasicMaterial
+            ref={ringMat} fog={false} color={ZONE_SAFE} transparent opacity={0.7}
+            side={THREE.DoubleSide} depthWrite={false}
+          />
+        </mesh>
+        {/* top edge — the wall reads from across the whole safe zone */}
+        <mesh ref={top} rotation={[-Math.PI / 2, 0, 0]} position={[0, ZONE_WALL_H, 0]}>
+          <ringGeometry args={[0.988, 1, 96]} />
+          <meshBasicMaterial
+            ref={topMat} fog={false} color={ZONE_SAFE} transparent opacity={0.6}
+            side={THREE.DoubleSide} depthWrite={false}
+          />
+        </mesh>
+      </group>
+      {/* 📍 the white circle: a crisp ground line plus a faint curtain so the next safe zone can be spotted across the arena */}
+      <group ref={whiteGroup} visible={false}>
+        <mesh ref={whiteRing} rotation={[-Math.PI / 2, 0, 0]} position={[0, 0.3, 0]}>
+          <ringGeometry args={[0.991, 1, 128]} />
+          <meshBasicMaterial
+            ref={whiteMat} fog={false} color={ZONE_WHITE} transparent opacity={0.7}
+            side={THREE.DoubleSide} depthWrite={false}
+          />
+        </mesh>
+        <mesh ref={whiteWall} position={[0, ZONE_WALL_H * 0.75, 0]}>
+          <cylinderGeometry args={[1, 1, ZONE_WALL_H * 1.5, 128, 1, true]} />
+          <meshBasicMaterial
+            ref={whiteWallMat} fog={false} color={ZONE_WHITE} transparent opacity={0.07}
+            side={THREE.DoubleSide} depthWrite={false}
+          />
+        </mesh>
+      </group>
+    </>
   );
 }
 
