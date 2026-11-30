@@ -15,7 +15,7 @@ Rules: one branch per step group, each step committed separately, verify with `t
 | 6 | Sound pass: layered impacts (flesh hit, wood, stone, glass), footsteps by surface (snow in S1), UI. Volume balance. | partial: layered hit sounds (knuckle snap/chest thump on punch, squelch/thump on claw), landHard, carCrash, grind, treeCrack/Thud. Not done: surface footsteps review, volume balance |
 | 7 | Multiplayer pass: two browser sessions on `:81`, compare effects/sounds/hits seen by each, fix desyncs. | done: 2 browsers on :81 — both in match on s1 with identical worlds (1502 trees), tree felling syncs <3.5s, remote positions match, PvP punch and beast claw now spawn blood on the victim's screen (hp 100→80 / →66 verified). Not covered: third-party view of someone else's hit, 3+ players |
 | 8 | "Home" (needs definition from owner) and building destruction (large, optional). | blocked |
-| 9 | New-story pass: copy/toasts/intro that still say kids/"street fight/punch" tone. | todo |
+| 9 | New-story pass: copy/toasts/intro that still say kids/"street fight/punch" tone. | audited: little explicitly child-targeted copy remains (e.g. 'you're a kid again' morph toast, 'police don't ram kids' comments; 'kid' is also a character age group). Needs the new story/tone from the owner before rewriting toasts/intro |
 
 Notes
 - Fx queue: `engine.fxQueue` (engine.ts) consumed by `Confetti` in `src/components/game/Entities.tsx`.
