@@ -68,3 +68,6 @@ mini-services/chat-service/chat.db-wal
 
 # generated promo season cards (rebuild: bun scripts/promo/build.mjs)
 promo/*/season-*
+promo/reel-src/
+promo/reel/frames/
+promo/reel/reel.html
