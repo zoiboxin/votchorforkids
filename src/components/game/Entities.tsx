@@ -1570,12 +1570,32 @@ const FESTIVE = ["#ff6b8a", "#ffd166", "#6bd68a", "#7bc4ff", "#c77dff"];
  * falling when a beast of the night is cut down (fx.type === "soul") */
 const SOUL_WISP = ["#8dffb0", "#b78cff", "#63e8d8", "#d8ff8f", "#e6fff2"];
 const fxColor = new THREE.Color();
+/* 🩸 purpose-built looks per Fx.kind (engine.ts FxKind). Particle count scales with Fx.power. */
+interface FxLook { pal: string[]; n: number; sp: [number, number]; vy: [number, number]; g: number; life: [number, number]; size: number; drag: number }
+const FX_LOOK: Record<string, FxLook> = {
+  blood: { pal: ["#6e0a0e", "#9b1218", "#c01c24", "#4f070b"], n: 26, sp: [1.2, 4.2], vy: [1.5, 4.8], g: 16, life: [0.7, 1.3], size: 0.17, drag: 0.97 },
+  ichor: { pal: ["#2f4d1c", "#4a7a2a", "#6aa83a", "#1f3512"], n: 22, sp: [1.0, 3.6], vy: [1.2, 4.0], g: 15, life: [0.7, 1.2], size: 0.17, drag: 0.97 },
+  spark: { pal: ["#fff3b0", "#ffd24a", "#ff9a2e", "#ff6a1a"], n: 30, sp: [3, 8], vy: [2, 7], g: 14, life: [0.35, 0.8], size: 0.13, drag: 0.985 },
+  dust: { pal: ["#f4f8ff", "#dfe9f5", "#c9d8e8", "#e8e4da"], n: 22, sp: [0.8, 2.6], vy: [0.6, 2.2], g: 2.5, life: [0.7, 1.4], size: 0.45, drag: 0.94 },
+  power: { pal: ["#c77dff", "#7bc4ff", "#ffffff", "#ffd166"], n: 46, sp: [0.5, 3.2], vy: [1.5, 5], g: -2.2, life: [0.9, 1.7], size: 0.22, drag: 0.97 },
+  coin: { pal: ["#ffd23f", "#ffe680", "#f5a623", "#fff3b0"], n: 20, sp: [0.8, 2.8], vy: [3, 6], g: 12, life: [0.6, 1.1], size: 0.17, drag: 0.98 },
+  leaf: { pal: ["#5aa348", "#2f9e55", "#8ac26a", "#a97b4f"], n: 16, sp: [0.6, 2], vy: [1, 3], g: 3.5, life: [1, 1.8], size: 0.24, drag: 0.96 },
+};
+const N_SPLAT = 40;
+const SPLAT_LIFE = 28;
 export function Confetti({ engine }: { engine: GameEngine }) {
   const mesh = useRef<THREE.InstancedMesh>(null!);
   const parts = useMemo(() => Array.from({ length: N_CONF }, () => ({
     x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, life: 0, rx: Math.random() * 3, rz: Math.random() * 3,
     g: 12, // gravity: confetti falls (12), soul wisps RISE (negative)
+    sz: 0.16, drag: 0.99,
   })), []);
+  const splatMesh = useRef<THREE.InstancedMesh>(null!);
+  const splats = useMemo(() => Array.from({ length: N_SPLAT }, () => ({ x: 0, y: 0, z: 0, life: 0, r: 0.5, rot: 0, ichor: false })), []);
+  const splatI = useRef(0);
+  const splatGeo = useMemo(() => { const g = new THREE.CircleGeometry(1, 10); g.rotateX(-Math.PI / 2); return g; }, []);
+  const bloodC = useMemo(() => new THREE.Color("#5a0a0e"), []);
+  const ichorC = useMemo(() => new THREE.Color("#2a4417"), []);
   const colors = useMemo(() => {
     const palette = FESTIVE.map((c) => new THREE.Color(c));
     return Array.from({ length: N_CONF }, (_, i) => palette[i % palette.length]);
@@ -1588,7 +1608,40 @@ export function Confetti({ engine }: { engine: GameEngine }) {
     // drain fx queue — recolor freshly spawned chips to match what was hit
     let recolored = false;
     for (const fx of engine.fxQueue.splice(0)) {
-      const soul = fx.type === "soul"; // 🌫️ a beast of the night fell — its soul lifts
+      const look = fx.kind ? FX_LOOK[fx.kind] : undefined;
+      if (look) {
+        const want = Math.max(4, Math.round(look.n * (0.5 + (fx.power ?? 0.5))));
+        let spawned = 0;
+        for (let idx = 0; idx < parts.length && spawned < want; idx++) {
+          const pt = parts[idx];
+          if (pt.life > 0) continue;
+          const a = Math.random() * Math.PI * 2, sp = look.sp[0] + Math.random() * (look.sp[1] - look.sp[0]);
+          pt.x = fx.x + (Math.random() - 0.5) * 0.3; pt.y = fx.y; pt.z = fx.z + (Math.random() - 0.5) * 0.3;
+          pt.vx = Math.cos(a) * sp; pt.vz = Math.sin(a) * sp;
+          pt.vy = look.vy[0] + Math.random() * (look.vy[1] - look.vy[0]);
+          pt.g = look.g; pt.drag = look.drag; pt.sz = look.size * (0.6 + Math.random() * 0.8);
+          pt.life = look.life[0] + Math.random() * (look.life[1] - look.life[0]);
+          if (mesh.current) {
+            mesh.current.setColorAt(idx, fxColor.set(look.pal[(Math.random() * look.pal.length) | 0]));
+            recolored = true;
+          }
+          spawned++;
+        }
+        // 🩸 blood and ichor leave a stain on the ground that lingers
+        if (fx.kind === "blood" || fx.kind === "ichor") {
+          const n = 1 + ((Math.random() * 2) | 0);
+          for (let k = 0; k < n; k++) {
+            const sp2 = splats[splatI.current++ % N_SPLAT];
+            const a2 = Math.random() * Math.PI * 2, d2 = Math.random() * 1.1;
+            sp2.x = fx.x + Math.cos(a2) * d2; sp2.z = fx.z + Math.sin(a2) * d2;
+            sp2.y = groundAt(engine, sp2.x, sp2.z) + 0.035;
+            sp2.r = 0.25 + Math.random() * 0.4 + (fx.power ?? 0.5) * 0.25;
+            sp2.rot = Math.random() * 6.28; sp2.life = SPLAT_LIFE; sp2.ichor = fx.kind === "ichor";
+          }
+        }
+        continue;
+      }
+      const soul = fx.type === "soul"; // 🌫 a beast of the night fell — its soul lifts
       const pal = soul
         ? SOUL_WISP
         : fx.hue <= 0.15 ? WOOD_CHIPS : fx.hue >= 0.59 && fx.hue <= 0.68 ? STONE_CHIPS : null;
@@ -1602,6 +1655,7 @@ export function Confetti({ engine }: { engine: GameEngine }) {
         pt.vx = Math.cos(a) * sp; pt.vz = Math.sin(a) * sp;
         pt.vy = soul ? 1.5 + Math.random() * 2.1 : 4 + Math.random() * 5; // souls drift UP
         pt.g = soul ? -1.3 : 12;
+        pt.drag = 0.99; pt.sz = soul ? 0.12 : 0.16;
         pt.life = soul ? 1.7 + Math.random() * 1.0 : 1.4 + Math.random() * 0.8;
         if (pal && mesh.current) {
           mesh.current.setColorAt(idx, fxColor.set(pal[(Math.random() * pal.length) | 0]));
@@ -1619,8 +1673,10 @@ export function Confetti({ engine }: { engine: GameEngine }) {
       pt.life -= dt;
       pt.vy -= pt.g * dt; // confetti tumbles down · soul wisps float up
       pt.x += pt.vx * dt; pt.y += pt.vy * dt; pt.z += pt.vz * dt;
-      pt.vx *= 0.99; pt.vz *= 0.99;
-      const s = pt.life > 0 ? (pt.g < 0 ? 0.12 : 0.16) : 0;
+      pt.vx *= pt.drag; pt.vz *= pt.drag;
+      const s = pt.life > 0 ? pt.sz * Math.min(1, pt.life * 3) : 0;
+      // 🩸 a droplet that reaches the ground stops there instead of sinking through
+      if (pt.y <= 0.06 && pt.g > 8) { pt.vx = 0; pt.vz = 0; pt.vy = 0; pt.life -= dt * 2; }
       tmpM.position.set(pt.x, Math.max(0.05, pt.y), pt.z);
       tmpM.rotation.set(pt.rx + pt.life * 8, 0, pt.rz + pt.life * 6);
       tmpM.scale.set(s, s * 1.8, s * 0.4);
@@ -1628,13 +1684,42 @@ export function Confetti({ engine }: { engine: GameEngine }) {
       mesh.current.setMatrixAt(i, tmpM.matrix);
     }
     if (any) mesh.current.instanceMatrix.needsUpdate = true;
+    // 🩸 ground stains: grow in fast, hold, then shrink away over the last seconds
+    if (splatMesh.current) {
+      if (splatMesh.current.userData.dirty === undefined) splatMesh.current.userData.dirty = true; // first frame: overwrite the identity matrices
+      let sAny = false;
+      for (let i = 0; i < N_SPLAT; i++) {
+        const sp = splats[i];
+        if (sp.life > 0) sp.life -= dt;
+        const t = sp.life > 0 ? sp.life : 0;
+        const grow = Math.min(1, (SPLAT_LIFE - t) * 4), fade = Math.min(1, t / 6);
+        const r = sp.r * grow * fade;
+        if (r > 0.001) sAny = true;
+        tmpM.position.set(sp.x, sp.y, sp.z);
+        tmpM.rotation.set(0, sp.rot, 0);
+        tmpM.scale.set(r, 1, r * 0.75);
+        tmpM.updateMatrix();
+        splatMesh.current.setMatrixAt(i, tmpM.matrix);
+        splatMesh.current.setColorAt(i, sp.ichor ? ichorC : bloodC);
+      }
+      if (sAny || splatMesh.current.userData.dirty) {
+        splatMesh.current.instanceMatrix.needsUpdate = true;
+        if (splatMesh.current.instanceColor) splatMesh.current.instanceColor.needsUpdate = true;
+        splatMesh.current.userData.dirty = sAny;
+      }
+    }
   });
 
   return (
-    <instancedMesh ref={mesh} args={[undefined, undefined, N_CONF]} frustumCulled={false}>
-      <planeGeometry args={[1, 1]} />
-      <meshBasicMaterial side={THREE.DoubleSide} />
-    </instancedMesh>
+    <>
+      <instancedMesh ref={mesh} args={[undefined, undefined, N_CONF]} frustumCulled={false}>
+        <planeGeometry args={[1, 1]} />
+        <meshBasicMaterial side={THREE.DoubleSide} />
+      </instancedMesh>
+      <instancedMesh ref={splatMesh} args={[splatGeo, undefined, N_SPLAT]} frustumCulled={false} renderOrder={2}>
+        <meshBasicMaterial transparent opacity={0.8} depthWrite={false} polygonOffset polygonOffsetFactor={-2} />
+      </instancedMesh>
+    </>
   );
 }
 

@@ -426,7 +426,9 @@ export interface CoastCar {
 
 /** 🎇 world FX — confetti = physical chips (harvest/hits), soul = a rising wisp
  *  burst that plays when a beast of the night is CUT DOWN (the kill finisher) */
-export interface Fx { type: "confetti" | "soul"; x: number; y: number; z: number; hue: number }
+/** `kind` (optional) picks a purpose-built particle look in Entities.Confetti; without it the legacy hue → palette guess applies */
+export type FxKind = "blood" | "ichor" | "spark" | "dust" | "power" | "coin" | "leaf";
+export interface Fx { type: "confetti" | "soul"; x: number; y: number; z: number; hue: number; kind?: FxKind; /** 0..1 intensity (default 0.5) */ power?: number }
 
 /** 🚗🚶 the fields any walkable soul carries into the shared knockdown system —
  *  Crew, townsfolk & officers all satisfy this structurally (see knockPedDown). */
@@ -2989,7 +2991,7 @@ export class GameEngine {
       }
       // 💥 a HARD crash throws sparks + a bigger beat — the accident should READ
       if (closing > 6) {
-        this.fxQueue.push({ type: "confetti", x: cx, y: 0.9, z: cz, hue: 0.08 }); // orange spark burst
+        this.fxQueue.push({ type: "confetti", x: cx, y: 0.9, z: cz, hue: 0.08, kind: "spark", power: 0.7 }); // orange spark burst
         if (closing > 9) this.addShake(Math.min(0.5, 0.2 + closing * 0.02));
       }
       // 🧑‍✈️ the struck car has a LIVE driver (you or a bot joyrider) — hand the
@@ -4508,7 +4510,7 @@ export class GameEngine {
       an.touchCd = 0;
       // 💥 a visible red burst marks the TURN — even across the street you
       // watch your friendly stray fall apart into something that hunts you
-      this.fxQueue.push({ type: "confetti", x: an.x, y: 0.8, z: an.z, hue: 0.0 });
+      this.fxQueue.push({ type: "confetti", x: an.x, y: 0.8, z: an.z, hue: 0.0, kind: "blood" });
       hounds++;
     }
     if (hounds > 0) {
@@ -5216,7 +5218,7 @@ export class GameEngine {
       this.loot.splice(li, 1);
       c.purse += l.amt; // fattens their purse — drops right where they fall!
       if (this.mp) this.netEmit?.({ t: "pickup", kind: "loot", id: -1, x: l.x, z: l.z });
-      this.fxQueue.push({ type: "confetti", x: l.x, y: 1.0, z: l.z, hue: 0.13 });
+      this.fxQueue.push({ type: "confetti", x: l.x, y: 1.0, z: l.z, hue: 0.13, kind: "coin" });
       if (near && this.botLootCd <= 0) {
         this.botLootCd = 4;
         this.toast(`💰 ${c.name} scooped ${l.label} (+$${l.amt}) — race the bots for loot!`, "info");
@@ -5227,7 +5229,7 @@ export class GameEngine {
       pw.active = false; pw.respawn = POWER_RESPAWN_S;
       c.boostT = CREW_BOOST_S; // ⚡ the gem supercharges the bot — watch them sprint
       if (this.mp) this.netEmit?.({ t: "pickup", kind: "power", id: pw.id });
-      this.fxQueue.push({ type: "confetti", x: pw.x, y: 1.2, z: pw.z, hue: 0.75 });
+      this.fxQueue.push({ type: "confetti", x: pw.x, y: 1.2, z: pw.z, hue: 0.75, kind: "power" });
       if (near && this.botLootCd <= 0) {
         this.botLootCd = 4;
         this.toast(`✨ ${c.name} grabbed a ${POWERS[pw.def].name} gem — they're RUSHING now!`, "info");
@@ -5417,7 +5419,7 @@ export class GameEngine {
           v.fearT = 3.5; v.fearX = c.x; v.fearZ = c.z; // the victim bolts
           v.seek = null; v.job = null;
           sfx.stab();
-          this.fxQueue.push({ type: "confetti", x: v.x, y: 1.2, z: v.z, hue: 0.98 });
+          this.fxQueue.push({ type: "confetti", x: v.x, y: 1.2, z: v.z, hue: 0.98, kind: "blood" });
           if (v.hp <= 0) {
             // 🩸 a scuffle gone too far — that's MURDER, and the law reacts
             this.killCrew(vi, false, -1, false, false);
@@ -5857,7 +5859,7 @@ export class GameEngine {
           }
           sfx.bonk();
           this.addShake(Math.min(0.45, 0.18 + eff * 0.02));
-          this.fxQueue.push({ type: "confetti", x: b.x, y: 1.0, z: b.z, hue: 0.08 });
+          this.fxQueue.push({ type: "confetti", x: b.x, y: 1.0, z: b.z, hue: 0.08, kind: "blood" });
           return alive;
         }
         return true;
@@ -5924,7 +5926,7 @@ export class GameEngine {
           zb.hp = (zb.hp ?? ZOMBIE_HP) - (CAR_PED_DMG + eff);
           zb.attackT = 0;
           sfx.bonk();
-          this.fxQueue.push({ type: "confetti", x: zb.x, y: 1.0, z: zb.z, hue: 0.35 });
+          this.fxQueue.push({ type: "confetti", x: zb.x, y: 1.0, z: zb.z, hue: 0.35, kind: "ichor" });
           if (zb.hp <= 0) {
             zb.dead = true; zb.deadT = 0;
             if (zb.hoard) { this.dropLoot(zb.x, zb.z, zb.hoard, "a zombie's swallowed hoard"); zb.hoard = 0; }
@@ -6121,7 +6123,7 @@ export class GameEngine {
       c.clue = k ? `torn ${k.colorName} cloth under the claws… that color belongs to someone in the camp.` : "claw marks in the dirt.";
     }
     if (!quiet) sfx.scream();
-    this.fxQueue.push({ type: "confetti", x: c.x, y: 1.2, z: c.z, hue: 0.98 });
+    this.fxQueue.push({ type: "confetti", x: c.x, y: 1.2, z: c.z, hue: 0.98, kind: "blood" });
     // 🌐 every client must see the same body & the same clue — the killer's client speaks
     if (this.mp) {
       this.netEmit?.({
@@ -6243,7 +6245,7 @@ export class GameEngine {
         copHit.hp = (copHit.hp ?? COP_HP) - CLAW_DMG;
         copHit.panicT = 4; copHit.fearX = p.x; copHit.fearZ = p.z;
         sfx.stab();
-        this.fxQueue.push({ type: "confetti", x: copHit.x, y: 1.2, z: copHit.z, hue: 0.98 });
+        this.fxQueue.push({ type: "confetti", x: copHit.x, y: 1.2, z: copHit.z, hue: 0.98, kind: "blood" });
         if (copHit.hp <= 0) {
           this.killCop(copHit, "beast");
           this.youFed++; // 🩸 feeding on the law counts too
@@ -6252,7 +6254,7 @@ export class GameEngine {
         civHit.hp = (civHit.hp ?? 30) - CLAW_DMG;
         civHit.panicT = 4; civHit.fearX = p.x; civHit.fearZ = p.z;
         sfx.stab();
-        this.fxQueue.push({ type: "confetti", x: civHit.x, y: 1.2, z: civHit.z, hue: 0.98 });
+        this.fxQueue.push({ type: "confetti", x: civHit.x, y: 1.2, z: civHit.z, hue: 0.98, kind: "blood" });
         if (civHit.hp <= 0) {
           this.killCiv(civHit, "beast");
           this.youFed++; // 🩸 a meal is a meal
@@ -6261,7 +6263,7 @@ export class GameEngine {
         const c = this.crew[bi];
         c.hp -= CLAW_DMG;
         sfx.stab();
-        this.fxQueue.push({ type: "confetti", x: c.x, y: 1.2, z: c.z, hue: 0.98 });
+        this.fxQueue.push({ type: "confetti", x: c.x, y: 1.2, z: c.z, hue: 0.98, kind: "blood" });
         if (c.hp <= 0) {
           this.killCrew(bi, false, -1, false, true); // 🩸 YOU are the beast — your kills announce themselves
           this.youFed++; // 🩸 a kill is a feed — this beast lives to see dawn
@@ -6291,7 +6293,7 @@ export class GameEngine {
       rv.attackT = 0.35; // the flinch mirrors on our screen the instant the blow lands
       this.netEmit?.({ t: "dmg", target: rv.slot, amount: dmg, x: p.x, z: p.z, pvp: true, from: this.playerName });
       sfx.stab();
-      this.fxQueue.push({ type: "confetti", x: rv.x, y: 1.2, z: rv.z, hue: 0.98 });
+      this.fxQueue.push({ type: "confetti", x: rv.x, y: 1.2, z: rv.z, hue: 0.98, kind: "blood" });
       this.addShake(0.22); // 💥 LIGHT — flesh met flesh
       botBrain.record("hit"); // 🧠 the bots study your accuracy & aggression
       this.toast(`🥊 You hit ${rv.name}!`, "good");
@@ -6309,7 +6311,7 @@ export class GameEngine {
       const c = this.crew[hi];
       c.hp -= dmg;
       sfx.stab();
-      this.fxQueue.push({ type: "confetti", x: c.x, y: 1.2, z: c.z, hue: 0.98 });
+      this.fxQueue.push({ type: "confetti", x: c.x, y: 1.2, z: c.z, hue: 0.98, kind: "blood" });
       if (c.hp <= 0) this.slayBeast(hi);
       return;
     }
@@ -6319,7 +6321,7 @@ export class GameEngine {
       if (dist2(p.x, p.z, zb.x, zb.z) < 2.4 * reach * (2.4 * reach)) {
         zb.hp = (zb.hp ?? ZOMBIE_HP) - dmg;
         sfx.stab();
-        this.fxQueue.push({ type: "confetti", x: zb.x, y: 1.1, z: zb.z, hue: 0.35 });
+        this.fxQueue.push({ type: "confetti", x: zb.x, y: 1.1, z: zb.z, hue: 0.35, kind: "ichor" });
         // 🌐 the HOST's hp is the verdict — guests report the hit and keep
         // swinging; the authoritative dead flag rides the AI stream back
         if (this.mp && !this.mpHost) this.netEmit?.({ t: "zhit", kind: "zombie", idx: this.zombies.indexOf(zb), amt: dmg });
@@ -6356,7 +6358,7 @@ export class GameEngine {
     if (bestGuard) {
       bestGuard.hp = (bestGuard.hp ?? HEARSE_GUARD_HP) - dmg;
       sfx.stab();
-      this.fxQueue.push({ type: "confetti", x: bestGuard.x, y: 1.1, z: bestGuard.z, hue: 0.35 });
+      this.fxQueue.push({ type: "confetti", x: bestGuard.x, y: 1.1, z: bestGuard.z, hue: 0.35, kind: "ichor" });
       if (bestGuard.hp <= 0) {
         bestGuard.dead = true;
         bestGuard.deadT = 0; // ⏱️ the body falls & sinks back into the dirt
@@ -6387,7 +6389,7 @@ export class GameEngine {
     if (bestDog) {
       bestDog.hp = (bestDog.hp ?? ZOMDOG_HP) - dmg;
       sfx.whine();
-      this.fxQueue.push({ type: "confetti", x: bestDog.x, y: 0.9, z: bestDog.z, hue: 0.35 });
+      this.fxQueue.push({ type: "confetti", x: bestDog.x, y: 0.9, z: bestDog.z, hue: 0.35, kind: "ichor" });
       // 🌐 report the hit — the host's hp decides the fall (stream dead flag)
       if (this.mp && !this.mpHost) this.netEmit?.({ t: "zhit", kind: "hound", idx: this.animals.indexOf(bestDog), amt: dmg });
       if (bestDog.hp <= 0) {
@@ -6414,7 +6416,7 @@ export class GameEngine {
     if (civHit) {
       civHit.hp = (civHit.hp ?? 30) - dmg;
       sfx.stab();
-      this.fxQueue.push({ type: "confetti", x: civHit.x, y: 1.2, z: civHit.z, hue: 0.98 });
+      this.fxQueue.push({ type: "confetti", x: civHit.x, y: 1.2, z: civHit.z, hue: 0.98, kind: "blood" });
       botBrain.record("hit"); // 🧠 landed one — the bots sharpen against you
       // 🥊 roll the bot's nerve ONCE — the brave ones square up, the rest bolt
       // (bots LEARN: brave rolls climb with how dangerous you actually are)
@@ -6456,7 +6458,7 @@ export class GameEngine {
       const c = this.crew[innHit];
       c.hp -= dmg;
       sfx.stab();
-      this.fxQueue.push({ type: "confetti", x: c.x, y: 1.2, z: c.z, hue: 0.98 });
+      this.fxQueue.push({ type: "confetti", x: c.x, y: 1.2, z: c.z, hue: 0.98, kind: "blood" });
       botBrain.record("hit"); // 🧠 the bots study your accuracy & aggression
       // 🥊 contestants are street-tough — nearly half of them swing back
       // (and the share climbs as the bots learn how dangerous you are)
@@ -8998,7 +9000,7 @@ export class GameEngine {
     c.clue = clue;
     c.inspected = false;
     if (loot) this.loot.push({ id: this.nid(), x: loot.x, z: loot.z, amt: Math.round(loot.amt), label: loot.label, bob: Math.random() * 6 });
-    this.fxQueue.push({ type: "confetti", x: c.x, y: 1.2, z: c.z, hue: 0.98 });
+    this.fxQueue.push({ type: "confetti", x: c.x, y: 1.2, z: c.z, hue: 0.98, kind: "blood" });
     sfx.scream();
     const left = this.possessed.filter((i) => this.crew[i].alive).length;
     const aliveN = this.crew.filter((x) => x.alive).length;
