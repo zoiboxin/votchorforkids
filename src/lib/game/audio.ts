@@ -810,3 +810,118 @@ function insectTick() {
     tone(190 + Math.random() * 70, 0.9, "sawtooth", 0.03, 150 + Math.random() * 90, 0, true);
   }
 }
+
+/* ------- 🔈 season ambience: a quiet, themed background for every arena -------
+ * Data lives in ambience.ts. Beds are looping noise layers (wind, surf, city hum, crowd) with a slow
+ * swell; elements are random one-shots (birds, owls, bells, gulls, drums...). Everything rides the MUSIC
+ * volume slider at a very low level, so it sits under the action. The engine calls setSeasonAmbience()
+ * every frame; when the calls stop (pause, menu) the beds fade out on their own via the loop watchdog. */
+import { AMBIENCE, type AmbBed, type AmbEvent, type AmbProfile } from "./ambience";
+const A = (f: number, d: number, type: OscillatorType, vol: number, slide?: number, delay = 0, lp?: number, attack?: number) =>
+  voice(f, d, type, vol, slide, { delay, isMusic: true, lp, attack });
+const pick = <T,>(xs: readonly T[]) => xs[Math.floor(Math.random() * xs.length)];
+const PENTA = [0, 2, 4, 7, 9];
+const hz = (root: number, semis: number) => root * Math.pow(2, semis / 12);
+const AMB_FN: Record<AmbEvent, () => void> = {
+  bird: () => { const b = 2300 + Math.random() * 1800; const n = 2 + Math.floor(Math.random() * 3); for (let i = 0; i < n; i++) A(b * (1 + i * 0.08), 0.07, "sine", 0.03, b * (1.25 + Math.random() * 0.3), i * 0.11); },
+  owl: () => { A(400, 0.42, "sine", 0.05, 340, 0, 900, 0.08); A(380, 0.6, "sine", 0.05, 310, 0.62, 900, 0.08); },
+  crow: () => { const n = 2 + Math.floor(Math.random() * 2); for (let i = 0; i < n; i++) A(500, 0.24, "sawtooth", 0.03, 360, i * 0.34, 1700, 0.02); },
+  wolf: () => { A(330, 2.6, "sine", 0.045, 560, 0, 1400, 0.7); A(560, 1.4, "sine", 0.04, 420, 1.9, 1400, 0.2); },
+  gull: () => { for (let i = 0; i < 3; i++) A(1700 - i * 120, 0.32, "sine", 0.03, 950, i * 0.42, 2600, 0.03); },
+  eagle: () => { A(2300, 0.8, "sine", 0.03, 1500, 0, 3200, 0.05); A(2100, 0.6, "sine", 0.025, 1400, 0.95, 3200, 0.05); },
+  loon: () => { A(560, 1.3, "sine", 0.04, 880, 0, 1600, 0.25); A(880, 1.1, "sine", 0.035, 620, 1.2, 1600, 0.1); },
+  frog: () => { const n = 3 + Math.floor(Math.random() * 3); for (let i = 0; i < n; i++) A(170, 0.09, "square", 0.025, 150, i * 0.16, 520, 0.01); },
+  cricket: () => { const b = 3900 + Math.random() * 800; for (let i = 0; i < 4; i++) A(b, 0.034, "sine", 0.035, undefined, i * 0.042); },
+  cicada: () => { for (let i = 0; i < 14; i++) A(5300 + Math.sin(i) * 300, 0.14, "sawtooth", 0.012 * Math.sin((i / 14) * Math.PI) + 0.003, 5450, i * 0.13, 6500); },
+  rooster: () => { [[620, 0], [780, 0.28], [700, 0.5], [520, 0.95]].forEach(([f, d], i) => A(f, i === 3 ? 0.9 : 0.3, "sawtooth", 0.03, f * (i === 3 ? 0.6 : 1.15), d, 1500, 0.03)); },
+  moo: () => { A(125, 1.2, "sawtooth", 0.04, 88, 0, 520, 0.18); },
+  dog: () => { for (let i = 0; i < 2; i++) { A(430, 0.14, "sawtooth", 0.03, 260, i * 0.3, 1200, 0.01); noise(0.12, 0.012, 900, i * 0.3, true, "bandpass", 1.2); } },
+  woodpecker: () => { for (let i = 0; i < 7; i++) noise(0.025, 0.03, 1500, i * 0.055, true, "bandpass", 1.5); },
+  bell: () => { const f = pick([392, 440, 523]); A(f, 2.6, "sine", 0.05, undefined, 0, 2400, 0.005); A(f * 2.76, 1.5, "sine", 0.018, undefined, 0, 4000, 0.005); },
+  templeBell: () => { A(196, 4.5, "sine", 0.06, 192, 0, 1200, 0.03); A(196 * 2.4, 3, "sine", 0.02, undefined, 0, 2000, 0.03); A(98, 4, "sine", 0.04, undefined, 0.05, 600, 0.05); },
+  chime: () => { const n = 3 + Math.floor(Math.random() * 3); for (let i = 0; i < n; i++) A(hz(1046, pick(PENTA)), 1.6, "sine", 0.022, undefined, i * 0.22 + Math.random() * 0.1, 5000, 0.004); },
+  jingle: () => { for (let i = 0; i < 9; i++) A(3200 + Math.random() * 1800, 0.07, "triangle", 0.018, undefined, i * 0.07 + Math.random() * 0.03, 7000, 0.003); },
+  creak: () => { A(170, 0.7, "sawtooth", 0.02, 250, 0, 480, 0.15); },
+  clink: () => { A(pick([1650, 2100, 2500]), 0.4, "sine", 0.03, undefined, 0, 6000, 0.002); noise(0.04, 0.02, 3200, 0, true, "bandpass", 2); },
+  hammer: () => { const n = 2 + Math.floor(Math.random() * 3); for (let i = 0; i < n; i++) { noise(0.05, 0.03, 2400, i * 0.46, true, "bandpass", 2.2); A(1850, 0.18, "sine", 0.02, undefined, i * 0.46, 5000, 0.002); } },
+  horn: () => { A(311, 1.5, "sawtooth", 0.035, undefined, 0, 700, 0.12); A(370, 1.5, "sawtooth", 0.03, undefined, 0, 700, 0.12); },
+  carHorn: () => { A(330, 0.35, "square", 0.02, undefined, 0, 900, 0.01); A(415, 0.35, "square", 0.02, undefined, 0, 900, 0.01); },
+  siren: () => { for (let i = 0; i < 4; i++) A(i % 2 ? 960 : 700, 0.5, "sine", 0.02, i % 2 ? 700 : 960, i * 0.5, 1800, 0.05); },
+  crossing: () => { for (let i = 0; i < 8; i++) A(i % 2 ? 1060 : 1250, 0.14, "sine", 0.025, undefined, i * 0.2, 3000, 0.004); },
+  drum: () => { const n = 2 + Math.floor(Math.random() * 3); for (let i = 0; i < n; i++) { A(95, 0.35, "sine", 0.06, 52, i * 0.5, 400, 0.004); noise(0.1, 0.012, 300, i * 0.5, true, "lowpass"); } },
+  gong: () => { A(150, 4, "sine", 0.05, 146, 0, 900, 0.01); A(224, 3, "sine", 0.025, undefined, 0, 1200, 0.01); A(330, 2.2, "sine", 0.015, undefined, 0, 1600, 0.01); },
+  pluck: () => { const r = pick([196, 220, 262]); [0, 4, 7, 12].forEach((s, i) => A(hz(r, s), 0.7, "triangle", 0.03, undefined, i * 0.05, 2400, 0.003)); },
+  harp: () => { const r = pick([262, 294]); for (let i = 0; i < 6; i++) A(hz(r, PENTA[i % 5] + (i > 4 ? 12 : 0)), 1.1, "triangle", 0.025, undefined, i * 0.13, 3200, 0.004); },
+  musicBox: () => { const r = 1046; for (let i = 0; i < 5; i++) A(hz(r, pick(PENTA)), 0.5, "sine", 0.02, undefined, i * 0.32, 5000, 0.004); },
+  whistle: () => { A(2850, 0.5, "sine", 0.025, 2950, 0, 4000, 0.02); A(2950, 0.25, "sine", 0.02, undefined, 0.6, 4000, 0.02); },
+  cheer: () => { noise(2.2, 0.02, 800, 0, true, "bandpass", 0.7, 1500); noise(1.6, 0.012, 1500, 0.4, true, "bandpass", 0.9, 2200); },
+  jet: () => { noise(3.5, 0.03, 300, 0, true, "bandpass", 1.1, 1300); noise(3.5, 0.025, 1300, 3.4, true, "bandpass", 1.1, 260); },
+  announce: () => { A(880, 0.5, "sine", 0.025, undefined, 0, 2500, 0.01); A(660, 0.9, "sine", 0.025, undefined, 0.45, 2500, 0.01); },
+  clack: () => { noise(0.05, 0.035, 1100, 0, true, "bandpass", 3); A(230, 0.1, "triangle", 0.03, 180, 0, 700, 0.002); },
+  thunder: () => { noise(3.2, 0.05, 160, 0, true, "lowpass", 0.7, 60); A(50, 2.5, "sine", 0.05, 38, 0.1, 200, 0.4); },
+  flute: () => { const r = pick([392, 440]); [0, 3, 5, 3].forEach((s, i) => A(hz(r, s), 0.55, "sine", 0.025, undefined, i * 0.6, 2200, 0.1)); },
+  goatBell: () => { const n = 3 + Math.floor(Math.random() * 3); for (let i = 0; i < n; i++) A(pick([780, 910, 1040]), 0.5, "sine", 0.02, undefined, i * (0.35 + Math.random() * 0.3), 3000, 0.004); },
+};
+/** play one ambience element on its own (previews and tests) */
+export function playAmbEvent(e: AmbEvent): void { AMB_FN[e]?.(); }
+let ambMap = "";
+let ambProfile: AmbProfile | null = null;
+let ambNight = 0, ambDuck = 1, ambLast = 0;
+let ambTimer: ReturnType<typeof setInterval> | null = null;
+function ambTick() {
+  const now = performance.now();
+  if (now - ambLast > 1500 || muted || document.hidden || musicVol <= 0.001 || !ambProfile) return;
+  // 0.4 s ticks: each element fires with probability rate/min * 0.4/60, cross-faded by night factor
+  for (const [ev, day, night] of ambProfile.events) {
+    const perMin = (day + (night - day) * ambNight) * ambDuck;
+    if (perMin > 0 && Math.random() < (perMin * 0.4) / 60) AMB_FN[ev]?.();
+  }
+}
+function ambBed(i: number, spec: AmbBed, level: number) {
+  const l = getLoop(`amb${i}`, (c, out) => {
+    const n = c.createBufferSource(); n.buffer = noiseBuf; n.loop = true;
+    n.loopStart = Math.random() * 2;
+    const f = c.createBiquadFilter(); f.type = spec.type; f.frequency.value = spec.f; f.Q.value = spec.q;
+    const body = c.createGain(); body.gain.value = 1 - spec.depth * 0.5;
+    const nodes: AudioScheduledSourceNode[] = [n];
+    if (spec.lfo > 0) {
+      const o = c.createOscillator(); o.frequency.value = spec.lfo * (0.85 + Math.random() * 0.3);
+      const og = c.createGain(); og.gain.value = spec.depth * 0.5;
+      o.connect(og).connect(body.gain); o.start(); nodes.push(o);
+    }
+    n.connect(f).connect(body).connect(out);
+    if (spec.hum) {
+      const h = c.createOscillator(); h.type = "sine"; h.frequency.value = spec.hum;
+      const hg = c.createGain(); hg.gain.value = 0.35;
+      h.connect(hg).connect(out); h.start(); nodes.push(h);
+    }
+    n.start();
+    return { nodes, set: () => {} };
+  });
+  if (l && ctx) l.gain.gain.setTargetAtTime(level * musicVol * 2.2, ctx.currentTime, 0.9);
+}
+/** Drive the themed background for map `id` ("lobby" or "s1".."s27"); call every frame while playing.
+ *  `night01` shifts the element mix (owls, crickets) and lifts the beds slightly; `duck` (0..1) lowers
+ *  everything, for example while skydiving. Pass id = null to stop. */
+export function setSeasonAmbience(id: string | null, night01 = 0, duck = 1): void {
+  if (!id || muted) return;
+  if (id !== ambMap) { ambMap = id; ambProfile = AMBIENCE[id] ?? null; }
+  const p = ambProfile;
+  if (!p || !ac()) return;
+  ambLast = performance.now();
+  ambNight = Math.max(0, Math.min(1, night01));
+  ambDuck = Math.max(0, Math.min(1, duck));
+  p.beds.forEach((b, i) => ambBed(i, b, b.level * (1 + ((b.night ?? 1.25) - 1) * ambNight) * ambDuck));
+  if (!ambTimer) ambTimer = setInterval(ambTick, 400);
+}
+export function stopSeasonAmbience(): void {
+  ambLast = 0; ambMap = ""; ambProfile = null;
+  if (ambTimer) { clearInterval(ambTimer); ambTimer = null; }
+}
+/** every ambience element that has a synthesiser (the ambience test checks the profiles against it) */
+export const AMB_EVENT_NAMES: readonly string[] = Object.keys(AMB_FN);
+/** debug / test: what the ambience is doing right now */
+export function ambienceInfo(): { map: string; beds: number; night: number } {
+  return { map: ambMap, beds: Object.keys(loops).filter((k) => k.startsWith("amb")).length, night: ambNight };
+}
+if (typeof window !== "undefined") (window as unknown as { __amb?: unknown }).__amb = { ambienceInfo, playAmbEvent };

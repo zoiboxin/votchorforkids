@@ -30,3 +30,6 @@ Adult survival horror with realistic blood. Not the old kids game. Taglines in `
 - S7, S10, S24 have no kit trees; kit prop density varies (S1 about 430 props, others about 100 to 170).
 - Hearse and cemetery guards exist only on the town island.
 - The final story, tone and "home" feature wait on the owner.
+
+## Sound
+- `ambience.ts` holds a quiet soundscape per map (lobby town + S1..S27): looping beds (wind, surf, city hum, crowd, stream) and random elements (birds, owls, bells, gulls, drums, jets...), with separate day and night rates. `audio.ts` synthesises them on the music volume slider, `engine.ts` drives them every frame (softer while skydiving). Snow seasons get a little wind, forests get birds and a stream, the coast gets surf and gulls, and so on. `tests/ambience.test.ts` guards coverage and loudness.

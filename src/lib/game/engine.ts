@@ -36,7 +36,7 @@ import { LOBBY_MAP, type MapInfo } from "./mapInfo";
 import { roadEdgeDist, snowIceMask } from "./seasonWorld";
 import { nightFactor, newBody, stepBody, stepNpc, type Body, type SteerMemory } from "./sim";
 import { botBrain } from "./botBrain";
-import { sfx, startDrone, stopDrone, setInsects, stopInsects, setEngineLoop, setPlaneLoop, setDropAudio } from "./audio";
+import { sfx, startDrone, stopDrone, setInsects, stopInsects, setEngineLoop, setPlaneLoop, setDropAudio, setSeasonAmbience } from "./audio";
 import { preloadModels } from "./models";
 import { preloadVehicles } from "./glbVehicles";
 import { preloadAirportModels } from "./airportModels";
@@ -7484,6 +7484,8 @@ export class GameEngine {
       // snow maps, where crickets and cicadas have no business chirping
       const inJ = this.deploy || this.M.snow ? 0 : z === "Jungle" ? 0.72 : z === "Deep Jungle" ? 0.95 : 0;
       setInsects(inJ === 0 ? 0 : Math.min(1.15, inJ + nf * 0.35 + (this.phase === "night" ? 0.12 : this.phase === "dusk" ? 0.08 : 0)));
+      // 🔈 the arena's own quiet background (wind on snow, surf on the coast, a crowd in the stadium...), softer in the sky
+      setSeasonAmbience(this.M.id, nf, this.deploy ? 0.35 : 1);
     }
     this.stepAudio(dt, z);
     // 🌲 THE JUNGLE AFTER DARK — a horror soundscape director. While YOU walk
