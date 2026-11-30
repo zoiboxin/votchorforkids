@@ -26,7 +26,7 @@ Adult survival horror with realistic blood. Not the old kids game. Taglines in `
 - `tests/all-seasons.test.ts`, `tests/season-audit.test.ts`, `tests/arrest-audit.test.ts`.
 
 ## Known gaps (parked, owner decision)
-- S20 Ancient Egypt has no published kit: procedural houses only, no landmark models or props. A procedural pyramid and obelisks would give it an identity.
+- S20 Ancient Egypt has no published kit, so its identity is procedural: a great pyramid and four obelisks on the capital plaza, a small pyramid in each landmark village and an obelisk in the rest (building kind 7).
 - S7, S10, S24 have no kit trees; kit prop density varies (S1 about 430 props, others about 100 to 170).
 - Hearse and cemetery guards exist only on the town island.
 - The final story, tone and "home" feature wait on the owner.

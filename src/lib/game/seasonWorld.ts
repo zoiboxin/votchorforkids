@@ -606,6 +606,15 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
       taken.push({ x: px, z: pz, r: 1.3 });
     }
 
+    // 🏺 ANCIENT EGYPT has no published kit, so its identity is built here: a great pyramid on the capital plaza with four obelisks round it, a small pyramid in every landmark village and an obelisk in every other one (kind 7, drawn by SeasonBuildings)
+    if (seasonId === "s20") {
+      const mk = (x: number, z: number, w: number, h: number) => { buildings.push({ x, z, w, d: w, h, color: 0xdcc58e, roof: 0xe6cf98, kind: 7, awn: 0, fz: 1 }); taken.push({ x, z, r: w * 1.45 + 3 }); };
+      if (cap) {
+        mk(p.x, p.z, 24, 34);
+        for (let i = 0; i < 4; i++) { const oa = i * Math.PI / 2 + Math.PI / 4; mk(p.x + Math.cos(oa) * p.r * 0.62, p.z + Math.sin(oa) * p.r * 0.62, 2.2, 15); }
+      } else if (p.type === "landmark") mk(p.x, p.z, 9, 13);
+      else mk(p.x, p.z, 2.1, 13);
+    }
     // ---- procedural filler homes/shops on the outer band ----
     const forI = cap ? 20 : p.type === "town" ? 10 : p.type === "farm" ? 5 : 6;
     for (let i = 0; i < forI; i++) {

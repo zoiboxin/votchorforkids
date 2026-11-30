@@ -690,13 +690,27 @@ function SeasonBuildings({ world }: { world: SeasonWorld }) {
     let fi = 0, pi = 0, di = 0;
     B.forEach((b, i) => {
       const y = world.map.terrain(b.x, b.z);
+      // 🏺 kind 7 = Egyptian monument: a pyramid (wide: low plinth + stepped-sided cone) or an obelisk (slim shaft + pyramidion)
+      const mon = b.kind === 7, bigPyr = mon && b.w >= 6;
+      const wallH = bigPyr ? 1.4 : b.h;
       m.compose(
-        new THREE.Vector3(b.x, y + b.h / 2, b.z),
+        new THREE.Vector3(b.x, y + wallH / 2, b.z),
         q.setFromAxisAngle(new THREE.Vector3(0, 1, 0), 0),
-        new THREE.Vector3(b.w * 2, b.h, b.d * 2),
+        new THREE.Vector3(b.w * 2, wallH, b.d * 2),
       );
       wallRef.current.setMatrixAt(i, m);
       wallRef.current.setColorAt(i, col.set(b.color));
+      if (mon) {
+        const rise = bigPyr ? b.h : b.w * 1.7;
+        m.compose(
+          new THREE.Vector3(b.x, y + wallH + rise / 2, b.z),
+          new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(0, 1, 0), Math.PI / 4),
+          new THREE.Vector3(b.w * 2.83, rise, b.w * 2.83),
+        );
+        pyrRef.current.setMatrixAt(pi++, m);
+        pyrRef.current.setColorAt(pi - 1, col.set(b.roof));
+        return;
+      }
       if (b.kind === 2 || b.kind === 6) {
         const rise = b.kind === 6 ? 3.4 : 2.3;
         m.compose(
