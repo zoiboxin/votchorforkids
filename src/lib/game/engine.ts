@@ -104,6 +104,8 @@ const PLANE_ROOF_SAFE = 44;
 
 export interface Npc extends SteerMemory {
   id: number; kind: "police" | "civilian";
+  /** 🪂 set while this NPC is still riding the dropship or skydiving */
+  drop?: BotDrop;
   x: number; z: number; vx: number; vz: number; face: number;
   mode: CopMode | CivilMode;
   tx: number; tz: number; timer: number; phase: number;
@@ -200,6 +202,8 @@ export interface Zombie extends SteerMemory {
 /** One of the 7 fellow "players" who joined the 7 nights. */
 /** 🪂 a bot's skydive (visual state; its simulated body waits parked on the landing spot) */
 export interface BotDrop { ph: "ship" | "fall" | "chute"; /** route distance where it jumps */ ju: number; x: number; z: number; y: number; vx: number; vz: number; vy: number; face: number; t: number }
+/** anything that can ride the ship: a contestant, a police officer or a townsperson */
+export interface SkyBody { x: number; z: number; tx: number; tz: number; face: number; drop?: BotDrop }
 export interface Crew extends SteerMemory {
   id: number; name: string; color: string; colorName: string; look: Appearance;
   x: number; z: number; vx: number; vz: number; face: number;
@@ -3876,6 +3880,7 @@ export class GameEngine {
     if (this.won || this.lost) return;
     let seen = false;
     for (const cop of this.cops) {
+      if (cop.drop) continue; // still in the sky: sees nothing
       const already = cop.mode === "chase" && cop.targetCiv == null && cop.targetCrew == null;
       const watched = dist2(cop.x, cop.z, x, z) < CRIME_SEE_R * CRIME_SEE_R && lineClear(cop.x, cop.z, x, z, this.world);
       if (already || watched) {
@@ -3898,7 +3903,7 @@ export class GameEngine {
       // 👀 any townsfolk nearby becomes a witness — they bolt & the report goes out
       let witness: Npc | null = null, wd = CRIME_CIV_SEE_R * CRIME_CIV_SEE_R;
       for (const c of this.civs) {
-        if (c.dead || c.mode === "detained") continue;
+        if (c.dead || c.drop || c.mode === "detained") continue;
         const d = dist2(c.x, c.z, x, z);
         if (d < wd) { wd = d; witness = c; }
       }
@@ -3907,7 +3912,7 @@ export class GameEngine {
       this.crimeReport = { x, z, t: CRIME_REPORT_T };
       // the crowd scatters in terror — townsfolk AND contestants who saw it
       for (const c of this.civs) {
-        if (c.dead || c.mode === "detained") continue;
+        if (c.dead || c.drop || c.mode === "detained") continue;
         if (dist2(c.x, c.z, x, z) < CRIME_CIV_SEE_R * CRIME_CIV_SEE_R) { c.panicT = 3; c.fearX = x; c.fearZ = z; }
       }
       for (const c of this.crew) {
@@ -4391,8 +4396,7 @@ export class GameEngine {
     const len = Math.hypot(path.x1 - path.x0, path.z1 - path.z0) || 1;
     const dx = (path.x1 - path.x0) / len, dz = (path.z1 - path.z0) / len;
     const rng = mulberry32((((this.rngSeed ?? 1337) ^ 0x5bd1e995) >>> 0) + 91);
-    for (const c of this.crew) {
-      if (!c.alive || c.replaced) { c.drop = undefined; continue; }
+    const plan = (c: SkyBody) => {
       const u = (c.x - path.x0) * dx + (c.z - path.z0) * dz;       // where along the route their spot lies
       const ju = Math.min(L * 0.985, Math.max(L * 0.06, u - (25 + rng() * 45)));
       const jx = path.x0 + dx * ju, jz = path.z0 + dz * ju;
@@ -4404,51 +4408,58 @@ export class GameEngine {
         c.x = s.x; c.z = s.z; c.tx = s.x; c.tz = s.z;
       }
       c.drop = { ph: "ship", ju, x: jx, z: jz, y: this.M.dropAlt, vx: 0, vz: 0, vy: 0, face: Math.atan2(dx, dz), t: 0 };
-    }
+    };
+    // the 99 contestants, then the town's NPCs (police officers and townsfolk): everyone arrives by the same ship
+    for (const c of this.crew) { c.drop = undefined; if (c.alive && !c.replaced) plan(c); }
+    for (const n of this.cops) { n.drop = undefined; if (!n.dead) plan(n); }
+    for (const n of this.civs) { n.drop = undefined; if (!n.dead) plan(n); }
   }
   private stepBotDrops(dt: number) {
     const path = this.deployPath;
     if (!path) return;
     const len = Math.hypot(path.x1 - path.x0, path.z1 - path.z0) || 1;
     const dx = (path.x1 - path.x0) / len, dz = (path.z1 - path.z0) / len;
-    for (const c of this.crew) {
-      const d = c.drop;
-      if (!d) continue;
-      // nobody carries a skydive into the night: at dusk everyone left in the sky is set down on their spot
-      if (!c.alive || c.replaced || (this.phase !== "day" && this.phase !== "dawn")) { c.drop = undefined; continue; }
-      if (d.ph === "ship") {
-        if (this.shipU < d.ju) continue;                        // still aboard — the ship is what you see
-        d.ph = "fall"; d.vy = -5; d.t = 0;
-        d.vx = dx * DROP_SPEED * 0.45; d.vz = dz * DROP_SPEED * 0.45;
-      }
-      d.t += dt;
-      const ground = this.M.terrain(d.x, d.z);
-      const agl = d.y - ground;
-      const tx = c.x - d.x, tz = c.z - d.z;
-      const dist = Math.hypot(tx, tz);
-      const top = d.ph === "fall" ? BOT_FALL_DRIFT : CHUTE_DRIFT + 2.5;
-      const want = Math.min(top, dist * 1.5 + 1.5);
-      const k = Math.min(1, dt * (d.ph === "fall" ? 2.2 : 3.6));
-      const gx = dist > 0.5 ? (tx / dist) * want : 0, gz = dist > 0.5 ? (tz / dist) * want : 0;
-      d.vx += (gx - d.vx) * k; d.vz += (gz - d.vz) * k;
-      d.x += d.vx * dt; d.z += d.vz * dt;
-      if (d.ph === "fall") {
-        d.vy = Math.max(-FREEFALL_VMAX, d.vy - GRAVITY * dt * 1.35);
-        // open late, but early enough that the remaining glide still reaches the landing spot (or at the safe height)
-        const reachLeft = (CHUTE_DRIFT + 2.5) * (Math.max(0, agl) / CHUTE_VY);
-        if (d.t > 0.5 && (agl <= CHUTE_AUTO_ALT || dist >= reachLeft * 0.9)) { d.ph = "chute"; d.t = 0; }
-      } else {
-        const flare = Math.min(1, Math.max(0, agl) / CHUTE_FLARE_H);
-        d.vy += (-(CHUTE_FLARE_VY + (CHUTE_VY - CHUTE_FLARE_VY) * flare) - d.vy) * Math.min(1, dt * 2.6);
-      }
-      d.y += d.vy * dt;
-      if (Math.hypot(d.vx, d.vz) > 1.5) d.face = Math.atan2(d.vx, d.vz);
-      if (d.y <= ground + 0.02) {
-        // touchdown: the body is already parked on its landing spot — hand it to the bot brain
-        c.face = d.face;
-        c.drop = undefined;
-        if (dist2(c.x, c.z, this.player.x, this.player.z) < 90 * 90) this.fxQueue.push({ type: "confetti", x: c.x, y: ground + 0.2, z: c.z, hue: 0.6, kind: "dust", power: 0.3 });
-      }
+    for (const c of this.crew) if (c.drop) this.stepSkyBody(c, c.alive && !c.replaced, dx, dz, dt);
+    for (const n of this.cops) if (n.drop) this.stepSkyBody(n, !n.dead, dx, dz, dt);
+    for (const n of this.civs) if (n.drop) this.stepSkyBody(n, !n.dead, dx, dz, dt);
+  }
+  private stepSkyBody(c: SkyBody, alive: boolean, dx: number, dz: number, dt: number) {
+    const d = c.drop;
+    if (!d) return;
+    // nobody carries a skydive into the night: at dusk everyone left in the sky is set down on their spot
+    if (!alive || (this.phase !== "day" && this.phase !== "dawn")) { c.drop = undefined; return; }
+    if (d.ph === "ship") {
+      if (this.shipU < d.ju) return;                          // still aboard — the ship is what you see
+      d.ph = "fall"; d.vy = -5; d.t = 0;
+      d.vx = dx * DROP_SPEED * 0.45; d.vz = dz * DROP_SPEED * 0.45;
+    }
+    d.t += dt;
+    const ground = this.M.terrain(d.x, d.z);
+    const agl = d.y - ground;
+    const tx = c.x - d.x, tz = c.z - d.z;
+    const dist = Math.hypot(tx, tz);
+    const top = d.ph === "fall" ? BOT_FALL_DRIFT : CHUTE_DRIFT + 2.5;
+    const want = Math.min(top, dist * 1.5 + 1.5);
+    const k = Math.min(1, dt * (d.ph === "fall" ? 2.2 : 3.6));
+    const gx = dist > 0.5 ? (tx / dist) * want : 0, gz = dist > 0.5 ? (tz / dist) * want : 0;
+    d.vx += (gx - d.vx) * k; d.vz += (gz - d.vz) * k;
+    d.x += d.vx * dt; d.z += d.vz * dt;
+    if (d.ph === "fall") {
+      d.vy = Math.max(-FREEFALL_VMAX, d.vy - GRAVITY * dt * 1.35);
+      // open late, but early enough that the remaining glide still reaches the landing spot (or at the safe height)
+      const reachLeft = (CHUTE_DRIFT + 2.5) * (Math.max(0, agl) / CHUTE_VY);
+      if (d.t > 0.5 && (agl <= CHUTE_AUTO_ALT || dist >= reachLeft * 0.9)) { d.ph = "chute"; d.t = 0; }
+    } else {
+      const flare = Math.min(1, Math.max(0, agl) / CHUTE_FLARE_H);
+      d.vy += (-(CHUTE_FLARE_VY + (CHUTE_VY - CHUTE_FLARE_VY) * flare) - d.vy) * Math.min(1, dt * 2.6);
+    }
+    d.y += d.vy * dt;
+    if (Math.hypot(d.vx, d.vz) > 1.5) d.face = Math.atan2(d.vx, d.vz);
+    if (d.y <= ground + 0.02) {
+      // touchdown: the body is already parked on its landing spot — hand it to its brain
+      c.face = d.face;
+      c.drop = undefined;
+      if (dist2(c.x, c.z, this.player.x, this.player.z) < 90 * 90) this.fxQueue.push({ type: "confetti", x: c.x, y: ground + 0.2, z: c.z, hue: 0.6, kind: "dust", power: 0.3 });
     }
   }
   private spawnCrew() {
@@ -5283,14 +5294,14 @@ export class GameEngine {
         }
         // 💀 townsfolk caught out in the dark are prey too
         for (const cv of this.civs) {
-          if (cv.dead) continue;
+          if (cv.dead || cv.drop) continue;
           if (c.avoidT > 0 && cv.id === c.avoidId) continue; // 🧱 skipped — can't be reached
           const d = dist2(c.x, c.z, cv.x, cv.z);
           if (d < bd) { bd = d; bx = cv.x; bz = cv.z; bVictim = -1; bCiv = cv; bRemote = null; bCop = null; }
         }
         // 👮 officers out on the night beat are prey too
         for (const cp of this.cops) {
-          if (cp.dead) continue;
+          if (cp.dead || cp.drop) continue;
           if (c.avoidT > 0 && cp.id === c.avoidId) continue;
           const d = dist2(c.x, c.z, cp.x, cp.z);
           if (d < bd) { bd = d; bx = cp.x; bz = cp.z; bVictim = -1; bCiv = null; bRemote = null; bCop = cp; }
@@ -6114,7 +6125,7 @@ export class GameEngine {
     const hearR = Math.max(CRIME_SEE_R, 42) * (kind === "murder" ? 1.6 : 1); // screams carry
     let nearest: Npc | null = null, nd = CRIME_REPORT_RANGE * CRIME_REPORT_RANGE;
     for (const cop of this.cops) {
-      if (cop.mode === "chase") continue;
+      if (cop.mode === "chase" || cop.drop) continue;
       const d2c = dist2(cop.x, cop.z, x, z);
       const watched = d2c < CRIME_SEE_R * CRIME_SEE_R && lineClear(cop.x, cop.z, x, z, this.world);
       const heard = d2c < hearR * hearR;
@@ -6343,7 +6354,7 @@ export class GameEngine {
       }
       // townsfolk
       for (const c of this.civs) {
-        if (c.dead || (c.downT ?? 0) > 0) continue;
+        if (c.dead || c.drop || (c.downT ?? 0) > 0) continue;
         if (dist2(c.x, c.z, mv.x, mv.z) < 10 * 10) {
           const alive = strike(c, 0.5);
           if (!alive) this.killCiv(c, "car");
@@ -6351,7 +6362,7 @@ export class GameEngine {
       }
       // the law — even officers scatter when a ton of steel arrives
       for (const cop of this.cops) {
-        if (cop.dead || (cop.downT ?? 0) > 0) continue;
+        if (cop.dead || cop.drop || (cop.downT ?? 0) > 0) continue;
         if (dist2(cop.x, cop.z, mv.x, mv.z) < 10 * 10) {
           const alive = strike(cop, 0.5);
           if (!alive) this.killCop(cop, "car");
@@ -6683,14 +6694,14 @@ export class GameEngine {
       // 👮 the law falls like anyone else — officers are prey to the beast too
       let copHit: Npc | null = null;
       for (const cop of this.cops) {
-        if (cop.dead) continue;
+        if (cop.dead || cop.drop) continue;
         const d = dist2(p.x, p.z, cop.x, cop.z);
         if (d < bd) { bd = d; bi = -1; copHit = cop; }
       }
       // 💀 townsfolk caught in the beast's path feed it too
       let civHit: Npc | null = null;
       for (const cv of this.civs) {
-        if (cv.dead) continue;
+        if (cv.dead || cv.drop) continue;
         const d = dist2(p.x, p.z, cv.x, cv.z);
         if (d < bd) { bd = d; bi = -1; copHit = null; civHit = cv; }
       }
@@ -6862,7 +6873,7 @@ export class GameEngine {
     // 3) innocent townsfolk — swing at them and the LAW takes notice
     let civHit: Npc | null = null, civD = 2.3 * reach * (2.3 * reach);
     for (const c of this.civs) {
-      if (c.dead) continue;
+      if (c.dead || c.drop) continue;
       const d = dist2(p.x, p.z, c.x, c.z);
       if (d < civD) { civD = d; civHit = c; }
     }
@@ -7149,7 +7160,7 @@ export class GameEngine {
     }
     if (o.includeCivs) {
       for (const cv of this.civs) {
-        if (cv.dead) continue;
+        if (cv.dead || cv.drop) continue;
         if (avoid !== undefined && cv.id === avoid) continue;
         const d2 = dist2(self.x, self.z, cv.x, cv.z);
         if (d2 > sniff2) continue;
@@ -7168,7 +7179,7 @@ export class GameEngine {
       // 👮 the law is prey tonight — officers smell like anyone else (a touch
       // lighter: body armor, flashlights, and they run fast when spooked)
       for (const cp of this.cops) {
-        if (cp.dead) continue;
+        if (cp.dead || cp.drop) continue;
         if (avoid !== undefined && cp.id === avoid) continue;
         const d2 = dist2(self.x, self.z, cp.x, cp.z);
         if (d2 > sniff2) continue;
@@ -7864,7 +7875,7 @@ export class GameEngine {
           }
         }
         for (const c of this.civs) {
-          if (c.dead) continue;
+          if (c.dead || c.drop) continue;
           for (const off of [tax, -tax]) {
             const cx = t.x + fx * off, cz = t.z + fz * off;
             const dx = c.x - cx, dz = c.z - cz, rr = taxR + 0.45;
@@ -7920,7 +7931,7 @@ export class GameEngine {
       else {
         const r = this.crimeReport;
         for (const cop of this.cops) {
-          if (cop.mode !== "patrol" && cop.mode !== "return") continue;
+          if (cop.drop || (cop.mode !== "patrol" && cop.mode !== "return")) continue;
           if (dist2(cop.x, cop.z, r.x, r.z) < CRIME_REPORT_RANGE * CRIME_REPORT_RANGE) { cop.tx = r.x; cop.tz = r.z; cop.timer = Math.max(cop.timer, 2); }
         }
       }
@@ -8101,6 +8112,7 @@ export class GameEngine {
     const detect = DETECT_BASE + carrying * DETECT_CARRY_BONUS + this.stars * DETECT_STAR_BONUS;
     for (const cop of this.cops) {
       if (cop.dead) { cop.deadT = (cop.deadT ?? 0) + dt; continue; } // 🪦 fallen — the renderer lays the body down; the dawn shift may refill
+      if (cop.drop) { cop.phase += dt; continue; } // still in the sky: the dive is stepped in stepBotDrops
       cop.phase += dt;
       cop.copCd = Math.max(0, (cop.copCd ?? 0) - dt);
       cop.panicT = Math.max(0, (cop.panicT ?? 0) - dt);
@@ -8174,7 +8186,7 @@ export class GameEngine {
           if ((cop.copCd ?? 0) <= 0 && this.heldCivs() < MAX_CIV_HELD) {
             let best: Npc | null = null, bd = CIV_DETECT * CIV_DETECT;
             for (const c of this.civs) {
-              if (c.mode !== "wander" || c.protest) continue;
+              if (c.drop || c.mode !== "wander" || c.protest) continue;
               const d2c = dist2(cop.x, cop.z, c.x, c.z);
               if (d2c < bd && lineClear(cop.x, cop.z, c.x, c.z, this.world)) { bd = d2c; best = c; }
             }
@@ -8296,6 +8308,7 @@ export class GameEngine {
 
     /* --- civilians: wander + get detained + rescue --- */
     for (const c of this.civs) {
+      if (c.drop) { c.phase += dt; continue; } // still in the sky: the dive is stepped in stepBotDrops
       c.phase += dt;
       // 🧟💀 a fallen townsfolk lies still until dawn refills the town
       if (c.dead) { c.deadT = (c.deadT ?? 0) + dt; continue; } // ⏱️ the corpse choreography clock runs
@@ -9124,7 +9137,7 @@ export class GameEngine {
             if (d < md2) { md2 = d; mx = cc.x; mz = cc.z; mCrew = ci; mCiv = null; }
           }
           for (const cv of this.civs) {
-            if (cv.dead) continue;
+            if (cv.dead || cv.drop) continue;
             const d = dist2(an.x, an.z, cv.x, cv.z);
             if (d < md2) { md2 = d; mx = cv.x; mz = cv.z; mCrew = -1; mCiv = cv; }
           }

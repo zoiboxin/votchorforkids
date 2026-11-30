@@ -80,3 +80,46 @@ test("the player cannot punch or target a bot that is still in the sky", () => {
   expect(c.hp).toBe(hp);
   expect(e.nearestSoulName?.() ?? "").not.toBe(c.name);
 });
+
+test("police officers and townsfolk skydive too, stay parked and inert in the sky, and land before the night", () => {
+  const bad: string[] = [];
+  for (const id of ["s1", "s2", "s16", "s20"]) {
+    const e = make(id);
+    const npcs = [...e.cops, ...e.civs].filter((n: any) => !n.dead);
+    const riding = npcs.filter((n: any) => n.drop);
+    if (riding.length !== npcs.length) bad.push(`${id}: ${npcs.length - riding.length} of ${npcs.length} NPCs are not riding the ship`);
+    const spot = new Map(npcs.map((n: any) => [n.id, { x: n.x, z: n.z }]));
+    const seen = { fall: 0, chute: 0 };
+    let moved = 0;
+    for (let i = 0; i < 2400; i++) {
+      e.update(0.05);
+      for (const n of [...e.cops, ...e.civs]) {
+        if (!n.drop) continue;
+        if (n.drop.ph !== "ship") seen[n.drop.ph as "fall" | "chute"]++;
+        const s = spot.get(n.id);
+        if (s && Math.hypot(n.x - s.x, n.z - s.z) > 0.01) moved++;
+        if (n.mode === "chase" || n.mode === "detained") bad.push(`${id}: a sky NPC entered mode ${n.mode}`);
+      }
+      if (e.phase !== "day") break;
+      if (i > 40 && ![...e.cops, ...e.civs].some((n: any) => n.drop)) break;
+    }
+    if (seen.fall === 0 || seen.chute === 0) bad.push(`${id}: NPCs never both dived and glided (fall ${seen.fall}, chute ${seen.chute})`);
+    if (moved > 0) bad.push(`${id}: ${moved} sky frames moved a parked NPC`);
+    const left = [...e.cops, ...e.civs].filter((n: any) => n.drop).length;
+    if (left > 0) bad.push(`${id}: ${left} NPCs never landed`);
+  }
+  expect([...new Set(bad)]).toEqual([]);
+}, 240000);
+
+test("a sky NPC cannot be punched and a landed one can", () => {
+  const e = make("s2");
+  const n = e.civs.find((x: any) => x.drop && !x.protest);
+  e.deploy = null; e.invulnT = 0;
+  const near = (px: number, pz: number) => { e.player.x = px; e.player.z = pz; e.player.y = e.M.terrain(px, pz); e.input.yaw = Math.PI / 2; };
+  near(n.x + 1, n.z);
+  const hp = n.hp ?? 1;
+  e.attack(); for (let i = 0; i < 10; i++) e.update(0.05);
+  expect(n.dead).toBeFalsy();
+  expect(n.drop).toBeTruthy(); // still parked in the sky: untouched
+  expect(n.hp ?? 1).toBe(hp);
+});

@@ -592,8 +592,12 @@ export function Npcs({ engine }: { engine: GameEngine }) {
     });
     return map;
   }, [engine]);
-
+  // 🪂 parafoils of NPCs under canopy: built lazily, one per NPC that is actually seen
+  const canopies = useMemo(() => ({ root: new THREE.Group(), map: new Map<number, THREE.Group>(), last: performance.now() }), [engine]);
   useFrame((s) => {
+    const nowMs = performance.now();
+    const dtc = Math.min(0.05, Math.max(0.001, (nowMs - canopies.last) / 1000));
+    canopies.last = nowMs;
     const t = engine.elapsed;
     const cam = s.camera.position;
     // 🌙 names hide at dusk & night — the dark takes identities away; they return at dawn
@@ -602,10 +606,36 @@ export function Npcs({ engine }: { engine: GameEngine }) {
       for (const n of list) {
         const v = views.get(n.id);
         if (!v) continue;
-        const dx = n.x - cam.x, dz = n.z - cam.z;
+        const dr = n.dead ? undefined : n.drop; // 🪂 still riding the ship / skydiving
+        const dx = (dr ? dr.x : n.x) - cam.x, dz = (dr ? dr.z : n.z) - cam.z;
         const d2 = dx * dx + dz * dz;
         const near = d2 < CULL_SQ;
         if (!near) { v.mesh.visible = false; continue; }
+        if (dr) {
+          // aboard the ship the body is hidden (the ship is what you see); then a belly-to-earth dive, then the canopy
+          if (dr.ph === "ship") { v.mesh.visible = false; if (v.tag) v.tag.visible = false; if (v.bubble) v.bubble.visible = false; continue; }
+          v.mesh.visible = true;
+          v.mesh.position.set(dr.x, dr.y, dr.z);
+          let df = dr.face - v.mesh.rotation.y;
+          df = Math.atan2(Math.sin(df), Math.cos(df));
+          v.mesh.rotation.y += df * 0.2;
+          v.mesh.rotation.x = 0; v.mesh.rotation.z = 0;
+          const hs = Math.hypot(dr.vx, dr.vz);
+          poseCharacter(v.mesh, 0, t, {
+            phase: n.phase,
+            skydive: dr.ph === "fall" ? { fw: Math.min(1, hs / BOT_FALL_DRIFT), bk: 0 } : undefined,
+            chute: dr.ph === "chute" ? { bk: 0 } : undefined,
+          });
+          if (v.tag) v.tag.visible = false;
+          if (v.bubble) v.bubble.visible = false;
+          if (dr.ph === "chute") {
+            let cg = canopies.map.get(n.id);
+            if (!cg) { cg = makeParafoil(); canopies.map.set(n.id, cg); canopies.root.add(cg); }
+            poseParafoil(cg, true, dr.x, dr.y, dr.z, dr.face, t, dtc);
+            cg.userData.seen = nowMs;
+          }
+          continue;
+        }
         v.mesh.visible = true;
         const close = d2 < DETAIL_SQ;
         const rig = v.mesh.userData.rig as { lids: THREE.Object3D[]; brows: THREE.Object3D[] } | undefined;
@@ -665,8 +695,10 @@ export function Npcs({ engine }: { engine: GameEngine }) {
         if (v.tag) v.tag.visible = close && n.mode !== "detained" && !namesHidden;
       }
     }
+    // canopies of NPCs that landed, died or left view this frame fold away
+    for (const g of canopies.map.values()) if (g.visible && g.userData.seen !== nowMs) poseParafoil(g, false, 0, 0, 0, 0, t, dtc);
   });
-  return <>{[...views.values()].map((v, i) => <primitive object={v.mesh} key={i} />)}</>;
+  return <><primitive object={canopies.root} />{[...views.values()].map((v, i) => <primitive object={v.mesh} key={i} />)}</>;
 }
 
 /* ------------------------------------------------------------------ */
