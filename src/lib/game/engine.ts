@@ -1641,6 +1641,8 @@ export class GameEngine {
         r: d.r, plane: pi, air: false,
       })),
     );
+    // nudge any pickup that landed on the rim of a wall, tree or car clear of it (same result on every client)
+    for (const o of [...this.toolEnts, ...this.powers, ...this.items, ...this.licenses]) { const q = { x: o.x, z: o.z }; for (let k = 0; k < 4; k++) resolve(q, 0.9, this.world); const w = { x: q.x, z: q.z }; resolve(w, 0.5, this.world); if (Math.abs(w.x - q.x) > 0.04 || Math.abs(w.z - q.z) > 0.04) { const s = this.spotAround(mulberry32(Math.floor(Math.abs(o.x * 7 + o.z * 13)) + 5), o.x, o.z, 3, 30); q.x = s.x; q.z = s.z; } o.x = q.x; o.z = q.z; }
   }
 
   /* ---------------- bot planes ---------------- */
@@ -4434,7 +4436,7 @@ export class GameEngine {
     return this.M.seasonal ? ((this.world as { pois?: { x: number; z: number; r: number }[] }).pois ?? []) : [];
   }
   /** how much bigger than the town island this arena is (loot counts scale with it, 1..4) */
-  private lootScale(): number { return this.M.seasonal ? Math.min(4, Math.max(1, (this.M.wallR / 712) ** 2)) : 1; }
+  private lootScale(): number { return this.M.seasonal ? Math.min(6, Math.max(1, (this.M.wallR / 712) ** 2)) : 1; }
   private rollZones(): void {
     this.zoneSeed = this.mp ? (this.rngSeed ?? MASTER_MATCH_SEED) : Math.floor(Math.random() * 2147483647);
     const radii = this.M.zoneRadii;

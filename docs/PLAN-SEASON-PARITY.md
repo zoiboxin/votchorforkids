@@ -56,5 +56,5 @@ The ask allows sub-agents. They are **not available in this session**: the work-
 | C | done: engine.stations per map (4 village precincts in seasons), vans drive point to point, stations and vans drawn, minimap uses them. Contract §3 and §3b green |
 | D | done: season arenas simulate no planes (no airport kit to draw them, and they were invisible solid colliders); the town is unchanged |
 | E | done: engine.ballot per map (season: free spot beside the capital); minimap reads it. Contract §5 green. No 3D beacon: the point is a legacy civilian-delivery target and the town has none either |
-| F | todo |
-| G | todo |
+| F | parked: hearse and cemetery guards have no season version (no gameplay depends on them) |
+| G | done: lootScale cap 4 to 6 (tool and snack density within 1.4x), pickups nudged clear of colliders. Contract §1 green, full suite 22 pass |
