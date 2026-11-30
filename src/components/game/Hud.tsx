@@ -1839,11 +1839,16 @@ export function Hud({ engine, onQuit }: { engine: GameEngine; onQuit?: () => voi
       // 👀 free cam (spectating the town after death): N / → hops souls,
       // Esc / P returns to the death recap — everything else is ghost-quiet
       if (useGame.getState().hud.spec.on) {
-        if (e.code === "KeyN" || e.code === "ArrowRight") { e.preventDefault(); engine.nextSpec(); }
-        else if (e.code === "Escape" || e.code === "KeyP") {
+        if (e.code === "KeyN" || e.code === "ArrowRight" || e.code === "KeyD") { e.preventDefault(); engine.nextSpec(); }
+        else if (e.code === "KeyB" || e.code === "ArrowLeft" || e.code === "KeyA") { e.preventDefault(); engine.prevSpec(); }
+        else if (e.code === "Escape") {
+          // out of the match: Esc leaves for the main menu (your run is saved on the way out)
+          e.preventDefault();
+          if (onQuit) onQuit();
+        } else if (e.code === "KeyP") {
           e.preventDefault();
           engine.stopSpectate();
-          useGame.getState().setVictoryOpen(true);
+          useGame.getState().setVictoryOpen(true); // the full recap, with Play again / Menu
         }
         return;
       }
@@ -1871,7 +1876,7 @@ export function Hud({ engine, onQuit }: { engine: GameEngine; onQuit?: () => voi
     };
     addEventListener("keydown", onKey);
     return () => removeEventListener("keydown", onKey);
-  }, [victoryOpen, engine, bigMap, togglePause, toggleHelp, wheelOpen, licenseOpen, setLicenseOpen]);
+  }, [victoryOpen, engine, bigMap, togglePause, toggleHelp, wheelOpen, licenseOpen, setLicenseOpen, onQuit]);
 
   useEffect(() => {
     if (!toasts.length) return;
@@ -2461,11 +2466,22 @@ export function Hud({ engine, onQuit }: { engine: GameEngine; onQuit?: () => voi
             role="status"
             aria-label={`Spectating ${hud.spec.name}`}
           >
-            <div className="text-sm font-black text-white">
-              👀 SPECTATING <span className="text-emerald-300">{hud.spec.name}</span>
+            {hud.spec.place ? (
+              <div className="text-[11px] font-black uppercase tracking-[0.2em] text-rose-300">
+                YOU ARE OUT · PLACED #{hud.spec.place} OF {hud.aliveTotal}
+              </div>
+            ) : null}
+            <div className="mt-0.5 flex items-center justify-center gap-2 text-sm font-black text-white">
+              <button type="button" aria-label="Watch the previous player" onClick={() => engine.prevSpec()} className="pointer-events-auto rounded-lg bg-white/10 px-2 py-0.5 hover:bg-white/25">◀</button>
+              <span>👀 WATCHING <span className="text-emerald-300">{hud.spec.name || "…"}</span></span>
+              <button type="button" aria-label="Watch the next player" onClick={() => engine.nextSpec()} className="pointer-events-auto rounded-lg bg-white/10 px-2 py-0.5 hover:bg-white/25">▶</button>
             </div>
             <div className="mt-0.5 text-[10px] font-bold text-white/70">
-              🧍 {hud.crewAlive + hud.remotesAlive}/{hud.aliveTotal} alive · {hud.phase === "night" ? `🌙 Night ${hud.nightNo}` : `☀️ Day ${hud.nightNo}`} · Click / N — next soul · Esc — menu
+              🧍 {hud.crewAlive + hud.remotesAlive}/{hud.aliveTotal} alive · {hud.phase === "night" ? `🌙 Night ${hud.nightNo}` : `☀ Day ${hud.nightNo}`} · ← → / A D switch player · Click — next · Esc — main menu
+            </div>
+            <div className="mt-1.5 flex justify-center gap-2">
+              <button type="button" onClick={() => { if (onQuit) onQuit(); }} className="pointer-events-auto rounded-xl border border-rose-300/40 bg-rose-500/20 px-3 py-1 text-[11px] font-black text-rose-100 hover:bg-rose-500/40">Main menu (Esc)</button>
+              <button type="button" onClick={() => { engine.stopSpectate(); useGame.getState().setVictoryOpen(true); }} className="pointer-events-auto rounded-xl border border-white/25 bg-white/10 px-3 py-1 text-[11px] font-black text-white hover:bg-white/25">Recap (P)</button>
             </div>
           </motion.div>
         </div>

@@ -583,7 +583,7 @@ export interface HudData {
   /** last clue discovered by inspecting a body (null = none yet) */
   clue: string | null;
   /** 👀 free-cam spectate — on = you're riding behind another living soul */
-  spec: { on: boolean; name: string };
+  spec: { on: boolean; name: string; /** your finishing place (1 = last one standing) once you are out */ place?: number };
   /* --- 🌐 multiplayer --- */
   /** true while this run is a co-op session */
   mp: boolean;
@@ -927,6 +927,8 @@ export class GameEngine {
   /** 👀 fires once: the free cam starts BY ITSELF right after the death cinematic —
    *  the camera auto-switches to following another living soul with no click */
   autoSpecDone = false;
+  /** where you finished (set when you fall) */
+  deathPlace = 0;
   /** 👀 the name of the soul the free cam is currently riding behind */
   specName = "";
   private specKey = "";
@@ -2035,13 +2037,22 @@ export class GameEngine {
   /* ------------ 👀 free-cam spectate — dead souls watch the town ------------ */
 
   /** Every living soul the free cam can hop to (bots + real remote players). */
-  private specTargets(): { key: string; x: number; z: number; name: string }[] {
-    const out: { key: string; x: number; z: number; name: string }[] = [];
-    for (const c of this.crew) if (c.alive && !c.drop) out.push({ key: `c${c.id}`, x: c.x, z: c.z, name: c.name });
-    for (const r of this.remotes) if (r.alive) out.push({ key: `r${r.slot}`, x: r.x, z: r.z, name: r.name });
+  private specTargets(): { key: string; x: number; z: number; y: number; name: string; real: boolean }[] {
+    const out: { key: string; x: number; z: number; y: number; name: string; real: boolean }[] = [];
+    // real players first (a stable order by seat), then the bots — the cycle is the same on every press
+    for (const r of [...this.remotes].sort((a, b) => a.slot - b.slot)) {
+      if (r.alive) out.push({ key: `r${r.slot}`, x: r.x, z: r.z, y: r.y, name: r.name, real: true });
+    }
+    const ship = this.deploy || this.shipU < this.shipPathLen() ? this.deployShipPose() : null;
+    for (const c of this.crew) {
+      if (!c.alive) continue;
+      const d = c.drop;
+      if (d && d.ph === "ship") { if (ship) out.push({ key: `c${c.id}`, x: ship.x, z: ship.z, y: ship.y, name: c.name, real: false }); continue; }
+      if (d) { out.push({ key: `c${c.id}`, x: d.x, z: d.z, y: d.y, name: c.name, real: false }); continue; }
+      out.push({ key: `c${c.id}`, x: c.x, z: c.z, y: this.M.terrain(c.x, c.z), name: c.name, real: false });
+    }
     return out;
   }
-
   /** Enter free cam — the camera detaches from your corpse and follows the living.
    *  auto=true when the engine starts it on its own right after the death cinematic. */
   startSpectate(auto = false) {
@@ -2049,34 +2060,37 @@ export class GameEngine {
     this.spectating = true;
     this.specKey = "";
     this.specSwapT = SPEC_SWAP_S;
-    this.nextSpec();
+    // watch a real player first when there is one, otherwise a random bot
+    const ts = this.specTargets();
+    const real = ts.filter((t) => t.real);
+    const pool = real.length ? real : ts;
+    if (pool.length) { const pick = pool[Math.floor(Math.random() * pool.length)]; this.specKey = pick.key; this.specName = pick.name; }
     this.toast(auto
-      ? "👀 You watch the town now — Click / N: next soul · Esc: death recap."
-      : "👀 Free cam — you watch the town now. Click or N: next soul · Esc: death menu.", "info");
+      ? "👀 You are out. Watching the others now: ← → / A D switch player · Esc main menu."
+      : "👀 Watching the others: ← → / A D switch player · Esc main menu.", "info");
   }
-
   /** Leave free cam (back to the death recap menu). */
   stopSpectate() { this.spectating = false; }
-
-  /** Hop to another random living soul (click / N / the auto-swap timer). */
-  nextSpec() {
+  /** Hop to the next (dir = 1) or previous (dir = -1) living soul: the same order every press. */
+  stepSpec(dir: 1 | -1) {
     const ts = this.specTargets();
     if (!ts.length) { this.specName = ""; return; }
-    let pick = ts[Math.floor(this.rnd() * ts.length)];
-    if (ts.length > 1 && pick.key === this.specKey) pick = ts[(ts.indexOf(pick) + 1) % ts.length];
+    const i = ts.findIndex((t) => t.key === this.specKey);
+    const pick = ts[i < 0 ? (dir > 0 ? 0 : ts.length - 1) : (i + dir + ts.length) % ts.length];
     this.specKey = pick.key;
     this.specName = pick.name;
     this.specSwapT = SPEC_SWAP_S;
   }
-
+  nextSpec() { this.stepSpec(1); }
+  prevSpec() { this.stepSpec(-1); }
   /** Where the free cam should float right now (null = nobody left alive). */
-  specFocus(): { x: number; z: number; name: string } | null {
+  specFocus(): { x: number; z: number; y: number; name: string } | null {
     if (!this.spectating) return null;
     const ts = this.specTargets();
     if (!ts.length) { this.specName = ""; return null; }
     const cur = ts.find((t) => t.key === this.specKey);
-    if (cur) return cur;
-    this.nextSpec(); // our soul just got taken — hop to someone else
+    if (cur) { this.specName = cur.name; return cur; }
+    this.stepSpec(1); // our soul just went down: hop to the next one
     return ts.find((t) => t.key === this.specKey) ?? null;
   }
 
@@ -5177,7 +5191,8 @@ export class GameEngine {
     stopDrone(); stopInsects(); // 🦗 the chorus falls silent with the light
     sfx.lose();
     const place = this.crew.filter((c) => c.alive).length + this.remotes.filter((r) => r.alive).length + 1;
-    this.toast(`🩸 The darkness took you on night ${this.nightNo}… PLACED #${place} OF ${PLAYERS_TOTAL}. The camera will ride with the living — Esc: recap.`, "bad");
+    this.deathPlace = place;
+    this.toast(`🩸 The darkness took you on night ${this.nightNo}… PLACED #${place} OF ${PLAYERS_TOTAL}. You watch the others now. Esc: main menu.`, "bad");
   }
 
   /* ---------------- crew AI: wander by day, hide by night, hunt when possessed ---------------- */
@@ -9292,10 +9307,7 @@ export class GameEngine {
     if (this.hp <= 0 && this.detainedT <= 0) this.die();
 
     // 👀 free cam: drift the camera to a new living soul every so often
-    if (this.spectating) {
-      this.specSwapT -= dt;
-      if (this.specSwapT <= 0) this.nextSpec();
-    }
+    // (no periodic hop: you keep watching the same soul until you switch or they fall)
 
     /* --- HUD snapshot --- */
     this.hudT += dt;
@@ -9428,7 +9440,7 @@ export class GameEngine {
       crew: this.crew.map((c) => ({ name: c.name, color: c.color, alive: c.alive, mode: c.mode })),
       attackReady: this.attackCd <= 0,
       clue: this.lastClue,
-      spec: { on: this.spectating, name: this.specName },
+      spec: { on: this.spectating, name: this.specName, place: this.lost ? this.deathPlace : undefined },
       /* --- 🌐 multiplayer --- */
       mp: this.mp,
       mpCode: this.mpCode,

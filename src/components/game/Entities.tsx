@@ -427,7 +427,7 @@ export function GameLoop({ engine, clockRef }: { engine: GameEngine; clockRef: C
     const spec = engine.spectating ? engine.specFocus() : null;
     const camX = spec ? spec.x : drv ? drv.vx : p.x;
     const camZ = spec ? spec.z : drv ? drv.vz : p.z;
-    const focusY = spec ? 0 : p.y;
+    const focusY = spec ? spec.y : p.y;
     // ✈️ riding the dropship pulls the camera further back so the real
     // airframe (≈18 m at SHIP_SCALE) frames without the tail cone clipping the lens
     // (keyed to the RIDER phase — after bailing out the chase cam snaps back

@@ -104,7 +104,7 @@ export function useGameInput(engine: GameEngine | null) {
       const menuOwns = s0.victoryOpen || s0.bigMapOpen || s0.wheelOpen || s0.licenseOpen;
       // 👀 free cam: N / → hops to another soul — every game verb is ghost-quiet
       if (engine.spectating && !s0.victoryOpen) {
-        if (e.code === "KeyN" || e.code === "ArrowRight") { e.preventDefault(); engine.nextSpec(); }
+        // (the Hud owns the switch keys: N, B, A, D and the arrows)
         return;
       }
       if (e.code === "Space") {

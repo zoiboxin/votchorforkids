@@ -41,3 +41,9 @@ Adult survival horror with realistic blood. Not the old kids game. Taglines in `
 - Guarded by `tests/drop.test.ts` (all 27 seasons).
 - **Bots jump too.** All 99 contestants ride the same dropship. Each bot gets a deterministic jump point on the route (near the spot it would have stood on) and lands within 250 u of it, dives toward the spot at up to 30 u/s, opens its chute late enough to keep the dive but early enough to still reach the spot (or at the 46 u safe height), flares and lands, then the normal bot brain takes over. While in the sky the bot's simulated body waits parked and untouchable on its landing spot; only the renderer shows the ride, dive and canopy. Anyone still airborne at dusk is set down. Guarded by `tests/botdrop.test.ts`.
 - **NPCs jump too.** The 22 police officers and the townsfolk (including the join bot and the protest walkers) ride the same ship and use the same plan as the contestants (`SkyBody`): parked, inert and untargetable on their landing spot while in the sky (no arrests, no witnessing, no hits, no prey for beasts), drawn diving and then under a canopy, and handed to their brain on touchdown. Guarded by `tests/botdrop.test.ts`.
+
+## When you fall
+- A few seconds after the death fall the camera rides with another living soul: real players first, then bots (including bots still aboard the ship or in the sky). It follows the ground height of hilly seasons.
+- ← → / A D (or the ◀ ▶ buttons) switch player in a stable order, a click hops to the next one, and the camera stays on the same soul until you switch or they fall. The banner shows your finishing place.
+- **Esc leaves for the main menu** (the run is saved on the way out, as before). P or the Recap button opens the full recap with Play again.
+- Guarded by `tests/spectate.test.ts`.
