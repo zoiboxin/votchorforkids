@@ -183,41 +183,157 @@ function loopGain(l: Loop, level: number) {
   l.gain.gain.setTargetAtTime(Math.max(0, level) * sfxVol * 2.2, ctx.currentTime, 0.06);
 }
 
-/** 🚗 Drive the car-engine loop. Call every frame while behind the wheel.
- *  speed01 0..1 (of top speed), throttle 0..1 (pedal). Pitch rises with revs and
- *  falls with a throttle lift; a low rumble + intake hiss sit underneath. */
-export function setEngineLoop(speed01: number, throttle01: number) {
-  const l = getLoop("car", (c, out) => {
-    const a = c.createOscillator(); a.type = "sawtooth";
-    const b = c.createOscillator(); b.type = "square";
-    const lp = c.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = 500; lp.Q.value = 1.2;
+/* ---------------- 🚗 per-vehicle engine voices ----------------
+ * Every body style gets its own voice: a different fundamental, oscillator pair, filter,
+ * "firing lumpiness" (a tremolo locked to the engine pitch: V8 burble, diesel clatter, tractor chug),
+ * an optional whine (turbo / electric motor) and an optional rhythmic noise gate (tank tracks,
+ * steam chuffs, a BMX freewheel). Gearboxes are simulated from road speed so the pitch climbs and drops
+ * through the gears like a real car instead of sliding up one scale. */
+interface EngineVoice {
+  gears: number;                                   // 0 = single speed (electric / CVT / pedal)
+  f: [number, number];                             // fundamental Hz: idle, + added at full revs
+  osc: [OscillatorType, OscillatorType, number];   // wave A, wave B, B's pitch ratio vs A
+  mix: [number, number];                           // level of A, B
+  lp: [number, number, number, number];            // lowpass: base Hz, + per rev, + per throttle, Q
+  noise: [number, number, number, number, number]; // band Hz, + per rev, gain, + per rev, + per throttle
+  pulse: [number, number];                         // [divisor of f (tremolo = f / divisor Hz, 0 = smooth), depth 0..1]
+  whine?: [number, number, number];                // [Hz idle, Hz full, gain]
+  tick?: [number, number, number];                 // [Hz idle, Hz full, depth] rhythmic noise gate
+  vol: number;
+}
+const EV: Record<string, EngineVoice> = {
+  sedan:    { gears: 5, f: [40, 120], osc: ["sawtooth", "square", 0.5],   mix: [1, 0.8],  lp: [380, 900, 700, 1.2],   noise: [650, 1800, 0.012, 0.05, 0.03],  pulse: [0, 0],  vol: 0.1 },
+  hatch:    { gears: 5, f: [52, 135], osc: ["sawtooth", "square", 1.012], mix: [1, 0.5],  lp: [520, 1200, 800, 1.4],  noise: [900, 2200, 0.015, 0.05, 0.03],  pulse: [3, 0.22], vol: 0.095 },
+  van:      { gears: 5, f: [34, 88],  osc: ["sawtooth", "square", 0.5],   mix: [1, 0.9],  lp: [300, 650, 500, 1.1],   noise: [800, 1400, 0.02, 0.05, 0.04],   pulse: [4, 0.3], vol: 0.11 },
+  pickup:   { gears: 6, f: [34, 95],  osc: ["sawtooth", "sawtooth", 0.5], mix: [1, 0.9],  lp: [320, 800, 800, 1.2],   noise: [550, 1400, 0.02, 0.05, 0.04],   pulse: [3, 0.2], vol: 0.11 },
+  pickupgt: { gears: 6, f: [32, 112], osc: ["sawtooth", "sawtooth", 0.5], mix: [1, 1],    lp: [420, 1100, 900, 1.3],  noise: [700, 1800, 0.02, 0.06, 0.05],   pulse: [4, 0.3], vol: 0.115 },
+  oldpickup:{ gears: 4, f: [30, 80],  osc: ["sawtooth", "square", 0.5],   mix: [1, 0.9],  lp: [260, 600, 500, 1.0],   noise: [500, 1100, 0.03, 0.06, 0.05],   pulse: [5, 0.38], vol: 0.11 },
+  bus:      { gears: 6, f: [30, 66],  osc: ["sawtooth", "square", 0.5],   mix: [1, 1],    lp: [230, 520, 420, 1.0],   noise: [400, 900, 0.03, 0.05, 0.04],    pulse: [2, 0.45], vol: 0.12 },
+  jeep:     { gears: 5, f: [31, 96],  osc: ["sawtooth", "square", 0.5],   mix: [1, 0.8],  lp: [330, 820, 700, 1.6],   noise: [1100, 2000, 0.035, 0.07, 0.05], pulse: [4, 0.3], vol: 0.105 },
+  muscle:   { gears: 4, f: [30, 100], osc: ["sawtooth", "sawtooth", 0.5], mix: [1, 1],    lp: [340, 950, 900, 1.3],   noise: [500, 1300, 0.02, 0.07, 0.06],   pulse: [7, 0.5], vol: 0.13 },
+  sporty:   { gears: 5, f: [44, 125], osc: ["sawtooth", "square", 0.5],   mix: [1, 0.7],  lp: [460, 1100, 800, 1.2],  noise: [800, 2000, 0.012, 0.05, 0.03],  pulse: [0, 0],  vol: 0.1 },
+  coupe:    { gears: 6, f: [55, 150], osc: ["sawtooth", "square", 2],     mix: [1, 0.35], lp: [620, 1500, 900, 1.3],  noise: [1100, 2600, 0.012, 0.05, 0.03], pulse: [0, 0],  vol: 0.1 },
+  gt3:      { gears: 6, f: [68, 178], osc: ["sawtooth", "square", 2],     mix: [1, 0.45], lp: [800, 2100, 1000, 1.5], noise: [1500, 3200, 0.015, 0.06, 0.04], pulse: [0, 0],  whine: [600, 1700, 0.012], vol: 0.1 },
+  cab:      { gears: 5, f: [34, 95],  osc: ["sawtooth", "square", 0.5],   mix: [1, 0.9],  lp: [300, 720, 500, 1.1],   noise: [800, 1500, 0.025, 0.05, 0.04],  pulse: [4, 0.28], vol: 0.1 },
+  hearse:   { gears: 4, f: [28, 78],  osc: ["sawtooth", "sawtooth", 0.5], mix: [1, 1],    lp: [210, 500, 420, 1.0],   noise: [300, 800, 0.02, 0.04, 0.03],    pulse: [6, 0.36], vol: 0.12 },
+  limo:     { gears: 5, f: [32, 82],  osc: ["sawtooth", "sine", 0.5],     mix: [0.8, 1],  lp: [260, 600, 500, 0.9],   noise: [500, 1000, 0.008, 0.03, 0.02],  pulse: [0, 0],  vol: 0.09 },
+  bike:     { gears: 5, f: [62, 150], osc: ["sawtooth", "square", 0.5],   mix: [1, 0.6],  lp: [700, 1700, 900, 1.3],  noise: [1400, 3000, 0.015, 0.07, 0.05], pulse: [2, 0.5], vol: 0.1 },
+  sidecar:  { gears: 4, f: [48, 115], osc: ["sawtooth", "square", 0.5],   mix: [1, 0.8],  lp: [520, 1200, 800, 1.2],  noise: [1000, 2200, 0.02, 0.06, 0.05],  pulse: [2, 0.55], vol: 0.1 },
+  moped:    { gears: 0, f: [95, 260], osc: ["square", "sawtooth", 1.01],  mix: [1, 0.7],  lp: [1300, 2500, 1200, 1.0], noise: [2500, 4500, 0.02, 0.05, 0.03], pulse: [0, 0], vol: 0.07 },
+  tuk:      { gears: 0, f: [70, 190], osc: ["square", "sawtooth", 1.015], mix: [1, 0.6],  lp: [900, 1800, 900, 1.2],  noise: [1800, 3200, 0.03, 0.06, 0.04],  pulse: [2, 0.4], vol: 0.085 },
+  escooter: { gears: 0, f: [150, 520], osc: ["sine", "triangle", 2],     mix: [0.6, 0.3], lp: [3000, 0, 0, 0.7],     noise: [3500, 0, 0.004, 0.02, 0],       pulse: [0, 0],  vol: 0.05 },
+  shuttle:  { gears: 0, f: [26, 60],  osc: ["sawtooth", "sine", 0.5],     mix: [1, 1],    lp: [260, 500, 400, 1.0],   noise: [600, 1200, 0.012, 0.03, 0.02],  pulse: [0, 0],  whine: [260, 820, 0.03], vol: 0.1 },
+  tractor:  { gears: 2, f: [28, 46],  osc: ["sawtooth", "square", 0.5],   mix: [1, 1],    lp: [190, 300, 260, 1.0],   noise: [300, 700, 0.03, 0.04, 0.05],    pulse: [2.5, 0.65], vol: 0.12 },
+  semi:     { gears: 8, f: [28, 64],  osc: ["sawtooth", "square", 0.5],   mix: [1, 1],    lp: [220, 480, 450, 1.0],   noise: [350, 900, 0.03, 0.05, 0.05],    pulse: [3, 0.3], whine: [800, 2300, 0.02], vol: 0.13 },
+  tank:     { gears: 2, f: [24, 40],  osc: ["sawtooth", "square", 0.5],   mix: [1, 1],    lp: [150, 250, 250, 1.0],   noise: [250, 500, 0.05, 0.05, 0.05],    pulse: [3, 0.5], tick: [4, 13, 0.6], vol: 0.14 },
+  steam:    { gears: 0, f: [34, 48],  osc: ["sine", "triangle", 0.5],     mix: [1, 0.8],  lp: [180, 200, 150, 0.8],   noise: [2200, 3500, 0.05, 0.06, 0.03],  pulse: [0, 0],  tick: [3.5, 11, 0.9], vol: 0.1 },
+  bmx:      { gears: 0, f: [60, 60],  osc: ["sine", "sine", 1],          mix: [0, 0],    lp: [1500, 0, 0, 0.7],      noise: [1800, 2500, 0.03, 0.14, 0],   pulse: [0, 0],  tick: [5, 26, 0.9], vol: 0.24 },
+  kick:     { gears: 0, f: [60, 60],  osc: ["sine", "sine", 1],          mix: [0, 0],    lp: [1500, 0, 0, 0.7],      noise: [700, 1800, 0.02, 0.2, 0],     pulse: [0, 0],  vol: 0.2 },
+};
+/** game vehicle type (constants.ts VEHICLE_LABELS order) → engine voice */
+const VEHICLE_VOICE: readonly string[] = [
+  "sedan", "hatch", "van", "pickup", "bus", "jeep", "muscle", "sporty", "sedan", "coupe", "cab", "hearse",
+  "sporty", "limo", "gt3", "bike", "pickup", "hatch", "tractor", "tuk", "pickupgt", "semi",
+  "escooter", "shuttle", "bmx", "kick", "oldpickup", "jeep", "sidecar", "tank", "steam", "moped",
+];
+/** [pitch, brightness] nudges — bodies that share a voice family still get their own character */
+const TUNE: Record<number, [number, number]> = {
+  8: [0.9, 0.85],   // station wagon — a touch deeper and softer than the sedan
+  17: [1.14, 1.12], // follow-me car — small, eager
+  16: [0.93, 0.9],  // ranger pickup — heavier
+  27: [1.1, 1.2],   // scout jeep — raspier
+  12: [1.08, 1.18], // jackpot convertible — brighter than the plain convertible
+  26: [0.94, 0.85], // marigold pickup — old and tired
+  20: [1.06, 1.15], // pickup GT
+  10: [1.03, 1.0],  // cab
+  23: [1.0, 0.9],
+};
+const voiceOf = (type: number): string => VEHICLE_VOICE[((type % VEHICLE_VOICE.length) + VEHICLE_VOICE.length) % VEHICLE_VOICE.length] ?? "sedan";
+/** engine revs 0..1 from road speed: a virtual gearbox, so revs climb, drop at each shift and climb again */
+function revsFor(v: EngineVoice, speed01: number, thr: number): number {
+  const sp = Math.max(0, Math.min(1, speed01));
+  let r: number;
+  if (v.gears <= 0) r = 0.1 + 0.9 * sp;
+  else {
+    const pos = sp * v.gears;
+    const g = Math.min(v.gears - 1, Math.floor(pos));
+    const within = pos - g;
+    r = g === 0 ? 0.04 + 0.96 * within : 0.34 + 0.66 * within;
+  }
+  return Math.max(0, Math.min(1, r + thr * 0.1 * (1 - r)));
+}
+/** 🚗 Drive the engine loop for the vehicle you are in. Call every frame while behind the wheel.
+ *  speed01 0..1 (of top speed), throttle 0..1 (pedal), type = game vehicle type (each family has its own voice). */
+export function setEngineLoop(speed01: number, throttle01: number, type = 0) {
+  const vid = voiceOf(type);
+  const v = EV[vid] ?? EV.sedan;
+  const [tp, tb] = TUNE[type] ?? [1, 1];
+  const l = getLoop("car:" + type, (c, out) => {
+    const a = c.createOscillator(); a.type = v.osc[0];
+    const b = c.createOscillator(); b.type = v.osc[1];
+    const ga = c.createGain(); ga.gain.value = v.mix[0];
+    const gb = c.createGain(); gb.gain.value = v.mix[1];
+    const body = c.createGain(); body.gain.value = 1 - v.pulse[1] * 0.5;
+    const lp = c.createBiquadFilter(); lp.type = "lowpass"; lp.frequency.value = v.lp[0]; lp.Q.value = v.lp[3];
+    a.connect(ga).connect(body); b.connect(gb).connect(body); body.connect(lp).connect(out);
+    const nodes: AudioScheduledSourceNode[] = [a, b];
+    // 🔥 firing lumpiness — amplitude wobble locked to the pitch (V8 burble, diesel clatter, tractor chug)
+    let lfo: OscillatorNode | null = null;
+    if (v.pulse[0] > 0 && v.pulse[1] > 0) {
+      lfo = c.createOscillator(); lfo.type = "sine"; lfo.frequency.value = v.f[0] / v.pulse[0];
+      const lg = c.createGain(); lg.gain.value = v.pulse[1] * 0.5;
+      lfo.connect(lg).connect(body.gain);
+      nodes.push(lfo);
+    }
+    // 🌬 intake / road noise bed (optionally gated: freewheel ticks, steam chuffs, tank tracks)
     const n = c.createBufferSource(); n.buffer = noiseBuf; n.loop = true;
-    const nf = c.createBiquadFilter(); nf.type = "bandpass"; nf.frequency.value = 700; nf.Q.value = 0.8;
-    const ng = c.createGain(); ng.gain.value = 0.0;
-    const mix = c.createGain(); mix.gain.value = 0.5;
-    a.connect(mix); b.connect(mix); mix.connect(lp).connect(out);
-    n.connect(nf).connect(ng).connect(out);
-    a.start(); b.start(); n.start();
+    const nf = c.createBiquadFilter(); nf.type = "bandpass"; nf.frequency.value = v.noise[0]; nf.Q.value = 0.8;
+    const ng = c.createGain(); ng.gain.value = v.noise[2];
+    n.connect(nf).connect(ng);
+    nodes.push(n);
+    let gate: OscillatorNode | null = null;
+    if (v.tick) {
+      const tg = c.createGain(); tg.gain.value = 1 - v.tick[2] * 0.5;
+      gate = c.createOscillator(); gate.type = "square"; gate.frequency.value = v.tick[0];
+      const gg = c.createGain(); gg.gain.value = v.tick[2] * 0.5;
+      gate.connect(gg).connect(tg.gain);
+      ng.connect(tg).connect(out);
+      nodes.push(gate);
+    } else ng.connect(out);
+    // 🔔 turbo / electric-motor whine
+    let wh: OscillatorNode | null = null, wg: GainNode | null = null;
+    if (v.whine) {
+      wh = c.createOscillator(); wh.type = "sine"; wh.frequency.value = v.whine[0];
+      wg = c.createGain(); wg.gain.value = 0;
+      wh.connect(wg).connect(out);
+      nodes.push(wh);
+    }
+    nodes.forEach((x) => x.start());
     return {
-      nodes: [a, b, n],
+      nodes,
       set: (rpm, thr) => {
         const t = c.currentTime;
-        const f0 = 38 + rpm * 118;                       // idle 38 Hz → ~156 Hz flat-out
+        const f0 = (v.f[0] + rpm * v.f[1]) * tp;
         a.frequency.setTargetAtTime(f0, t, 0.05);
-        b.frequency.setTargetAtTime(f0 * 0.5, t, 0.05);  // sub-octave for body
-        lp.frequency.setTargetAtTime(380 + rpm * 900 + thr * 700, t, 0.06);
-        nf.frequency.setTargetAtTime(500 + rpm * 1800, t, 0.08);
-        ng.gain.setTargetAtTime(0.012 + rpm * 0.05 + thr * 0.03, t, 0.08);
+        b.frequency.setTargetAtTime(f0 * v.osc[2], t, 0.05);
+        lp.frequency.setTargetAtTime((v.lp[0] + rpm * v.lp[1] + thr * v.lp[2]) * tb, t, 0.06);
+        nf.frequency.setTargetAtTime(v.noise[0] + rpm * v.noise[1], t, 0.08);
+        ng.gain.setTargetAtTime(v.noise[2] + rpm * v.noise[3] + thr * v.noise[4], t, 0.08);
+        if (lfo) lfo.frequency.setTargetAtTime(Math.max(1.5, f0 / v.pulse[0]), t, 0.06);
+        if (gate && v.tick) gate.frequency.setTargetAtTime(v.tick[0] + rpm * (v.tick[1] - v.tick[0]), t, 0.1);
+        if (wh && wg && v.whine) {
+          wh.frequency.setTargetAtTime(v.whine[0] + rpm * (v.whine[1] - v.whine[0]), t, 0.06);
+          wg.gain.setTargetAtTime(v.whine[2] * (0.25 + rpm * 0.75) * (0.4 + thr * 0.6), t, 0.08);
+        }
       },
     };
   });
   if (!l) return;
-  const rpm = Math.max(0, Math.min(1, speed01));
   const thr = Math.max(0, Math.min(1, throttle01));
+  const rpm = revsFor(v, speed01, thr);
   l.set(rpm, thr);
-  loopGain(l, 0.1 + thr * 0.05 + rpm * 0.05);
+  loopGain(l, v.vol * (0.7 + thr * 0.4 + rpm * 0.5));
 }
-
 /** Noise-bed loop factory: band-passed noise (+ optional fabric flutter AM). */
 function noiseLoop(key: string, centre: number, q: number, flutterHz: number) {
   return getLoop(key, (c, out) => {
@@ -461,6 +577,56 @@ export const sfx = {
   engine: () => { tone(70, 0.55, "sawtooth", 0.34, 210); tone(105, 0.4, "square", 0.14, 260, 0.12); noise(0.3, 0.1, 320); },
   // friendly double-beep horn (press H while driving)
   horn: () => { tone(466, 0.16, "square", 0.26); tone(466, 0.2, "square", 0.22, undefined, 0.2); },
+  /** 📯 each vehicle family has its own horn */
+  hornFor: (type: number) => {
+    const id = voiceOf(type);
+    switch (id) {
+      case "bus": case "shuttle": // deep two-note air horn
+        tone(233, 0.45, "sawtooth", 0.3); tone(294, 0.45, "sawtooth", 0.24); noise(0.3, 0.05, 900, 0, false, "bandpass", 1); break;
+      case "semi": // big truck blast
+        tone(165, 0.7, "sawtooth", 0.34); tone(207, 0.7, "sawtooth", 0.28); tone(330, 0.7, "square", 0.08); break;
+      case "tank": // a low war-horn
+        tone(98, 0.8, "sawtooth", 0.36); tone(147, 0.8, "square", 0.16); break;
+      case "tractor": case "tuk": // goofy honk-honk
+        tone(330, 0.12, "square", 0.28, 280); tone(330, 0.16, "square", 0.26, 270, 0.17); break;
+      case "bike": case "sidecar": // two sharp beeps
+        tone(720, 0.1, "square", 0.22); tone(720, 0.12, "square", 0.2, undefined, 0.15); break;
+      case "moped": case "escooter": // thin squeaky beep
+        tone(980, 0.14, "square", 0.18, 900); tone(980, 0.1, "square", 0.16, 900, 0.17); break;
+      case "bmx": case "kick": // a bicycle bell
+        tone(2637, 0.5, "sine", 0.22); tone(3520, 0.4, "sine", 0.12, undefined, 0.01); break;
+      case "steam": // steam whistle
+        tone(520, 0.9, "sine", 0.26, 500); tone(780, 0.9, "sine", 0.14, 750); noise(0.9, 0.06, 4200, 0, false, "bandpass", 2); break;
+      case "hearse": // slow solemn pair
+        tone(311, 0.4, "square", 0.22); tone(233, 0.5, "square", 0.2, undefined, 0.3); break;
+      case "muscle": case "gt3": case "coupe": case "pickupgt": // sporty dual-tone
+        tone(554, 0.18, "square", 0.24); tone(415, 0.18, "square", 0.22); tone(554, 0.24, "square", 0.22, undefined, 0.24); tone(415, 0.24, "square", 0.2, undefined, 0.24); break;
+      case "van": case "pickup": case "oldpickup": case "jeep": case "cab": // truck / cab honk
+        tone(392, 0.2, "square", 0.26); tone(330, 0.2, "square", 0.22); tone(392, 0.24, "square", 0.22, undefined, 0.25); tone(330, 0.24, "square", 0.2, undefined, 0.25); break;
+      default: // ordinary car
+        tone(466, 0.16, "square", 0.26); tone(466, 0.2, "square", 0.22, undefined, 0.2);
+    }
+  },
+  /** 🔑 turning the key / kicking the starter — the sound of THIS vehicle waking up */
+  engineStart: (type: number) => {
+    const id = voiceOf(type);
+    switch (id) {
+      case "bmx": case "kick": // pedal / kick: a chain tick and a push-off
+        noise(0.06, 0.12, 2800); noise(0.06, 0.1, 2800, 0.09); break;
+      case "escooter": // electric power-up
+        tone(300, 0.35, "sine", 0.2, 900); tone(600, 0.3, "triangle", 0.1, 1500, 0.05); break;
+      case "bike": case "sidecar": case "moped": case "tuk": // kick-start then a rev
+        noise(0.08, 0.2, 700); tone(80, 0.1, "square", 0.22, 60, 0.06); tone(70, 0.5, "sawtooth", 0.26, 260, 0.15); tone(140, 0.35, "square", 0.1, 380, 0.2); break;
+      case "tractor": case "steam": // chug chug
+        [0, 0.16, 0.34, 0.56].forEach((d) => { tone(50, 0.12, "sawtooth", 0.26, 38, d); noise(0.1, 0.1, 300, d); }); break;
+      case "tank": case "semi": case "bus": // heavy diesel turn-over
+        [0, 0.14, 0.3].forEach((d) => { tone(45, 0.16, "sawtooth", 0.3, 32, d); noise(0.14, 0.14, 260, d); }); tone(38, 0.7, "sawtooth", 0.3, 90, 0.4); break;
+      case "gt3": case "coupe": case "muscle": // snarling cold start
+        tone(60, 0.18, "sawtooth", 0.3, 42); tone(90, 0.6, "sawtooth", 0.36, 360, 0.12); tone(180, 0.4, "square", 0.14, 520, 0.16); noise(0.35, 0.14, 500, 0.1); break;
+      default: // ordinary key-turn: a short crank then settle
+        tone(55, 0.12, "sawtooth", 0.24, 45); tone(55, 0.12, "sawtooth", 0.24, 45, 0.14); tone(70, 0.55, "sawtooth", 0.34, 210, 0.3); tone(105, 0.4, "square", 0.14, 260, 0.36); noise(0.3, 0.1, 320, 0.3);
+    }
+  },
   // little car-door clunk when hopping in/out
   door: () => { tone(180, 0.08, "square", 0.3, 120); noise(0.05, 0.12, 500); },
 

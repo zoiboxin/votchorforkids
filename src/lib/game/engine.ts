@@ -2540,7 +2540,7 @@ export class GameEngine {
     }
     const p = this.player;
     p.vx = p.vz = p.vy = 0;
-    sfx.engine();
+    sfx.engineStart(car.t);
     sfx.door();
     this.toast(`${VEHICLE_LABELS[car.t % VEHICLE_LABELS.length]} Vroom! W/S gas & brake · A/D steer · E hop out · H horn · L lights!`, "good");
   }
@@ -2581,7 +2581,7 @@ export class GameEngine {
   }
 
   /** H key while driving — beep beep! */
-  horn() { if (this.drive) sfx.horn(); }
+  horn() { if (this.drive) sfx.hornFor(this.drive.t); }
 
   /* ---------------- ⚰️ the phantom hearse & its graveyard guardians ---------------- */
 
@@ -7210,7 +7210,7 @@ export class GameEngine {
     // 🚗 engine loop while driving
     if (this.drive) {
       const top = VEHICLE_TOP[this.drive.t % VEHICLE_TOP.length] || 24;
-      setEngineLoop(Math.abs(this.drive.v) / top, Math.abs(this.drive.pedal));
+      setEngineLoop(Math.abs(this.drive.v) / top, Math.abs(this.drive.pedal), this.drive.t);
     } else if (!this.deploy && !this.ride && this.detainedT <= 0 && this.downT <= 0 && p.onGround) {
       // 👟 footsteps — one step per stride of distance covered
       const sp = Math.hypot(p.vx, p.vz);
