@@ -52,7 +52,7 @@ The ask allows sub-agents. They are **not available in this session**: the work-
 | Phase | Status |
 |---|---|
 | A | done: tests/season-parity.test.ts is red exactly on G1–G5 and G7 (and found one more: a pickup inside a collider on S9) |
-| B | todo |
+| B | done in code (season GlbFleet.tsx; the town keeps its own GlbCars). Contract §2 green. Browser pixel check not done yet |
 | C | todo |
 | D | todo |
 | E | todo |

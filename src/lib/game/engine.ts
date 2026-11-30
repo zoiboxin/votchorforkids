@@ -50,7 +50,7 @@ const TAU = Math.PI * 2; // full circle — used to keep the camera yaw wrapped
 
 /** 🗺️ season arenas' ring-traffic fleet — every body style the season renderer
  *  draws from the polyfork Retro Cars Kit (no town-GLB taxi/bus/jeep bodies). */
-const SEASON_TRAFFIC: readonly number[] = [0, 1, 2, 2, 3, 3, 6, 7, 8, 9, 0, 1, 6, 8, 2, 9];
+const SEASON_TRAFFIC: readonly number[] = [0, 10, 2, 4, 3, 5, 6, 7, 8, 10, 9, 1, 0, 6, 8, 2]; // the first TRAFFIC_COUNT (12) include bus 4, jeep 5 and taxi 10
 
 /** 📉 alive-count milestones the feed ALWAYS announces — the required story
  *  beats survive any toast throttling while ambient deaths stay quiet. */

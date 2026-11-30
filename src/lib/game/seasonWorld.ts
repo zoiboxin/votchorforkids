@@ -715,7 +715,7 @@ export function generateSeasonWorld(seasonId: string): SeasonWorld {
    * renderer draws every car from the polyfork Retro Cars Kit — no town-GLB
    * taxis/hearses stream on seasonal maps). Colliders land with the rest below. */
   const cars: Car[] = [];
-  const SEASON_FLEET: readonly number[] = [0, 0, 1, 1, 2, 2, 3, 3, 6, 6, 7, 7, 8, 8, 9, 9];
+  const SEASON_FLEET: readonly number[] = [0, 0, 1, 1, 2, 2, 3, 3, 6, 6, 7, 7, 8, 8, 9, 9, 10, 10, 10, 5, 5, 4, 4]; // 23 long: coprime with the 7-stride, so bus 4, jeep 5 and taxi 10 all appear
   /** ON the tarmac or overlapping a junction/stub mouth — a kerb-side
    *  shoulder-parked car sits at roadDist ≈ w/2 + 2.9 from its OWN segment, an
    *  ON-tarmac parked car (radials only — the ring roads carry traffic) sits at
